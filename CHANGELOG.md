@@ -1,5 +1,11 @@
 # transcribey
 
+## 0.12.3
+
+### Patch Changes
+
+- [#73](https://github.com/chawinkn/transcribey/pull/73) [`5ca3f6f`](https://github.com/chawinkn/transcribey/commit/5ca3f6f92a52ddce8cab61ee8e23b488c305f594) Thanks [@chawinkn](https://github.com/chawinkn)! - A list under **Optional: teach it names and terms** no longer garbles Thai text or stops a run. OpenThai and Pathumma use only the terms that fit in the first 100 characters, so put the most important ones first. Typhoon does not use the list, because a single term garbles its text. The page tells you when the chosen model does not use the whole list. If you used a list with a Thai model, run the recording again ([#72](https://github.com/chawinkn/transcribey/issues/72)).
+
 ## 0.12.2
 
 ### Patch Changes
