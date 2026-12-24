@@ -222,7 +222,6 @@ class ConvertTest(Base):
         self.server.files.update({f"/someone/model/resolve/abc/{n}": d for n, d in files.items()})
 
     def child(self, code):
-        """A converter that runs code instead."""
         real = diarize.run
         patch(
             self,
