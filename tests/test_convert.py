@@ -35,7 +35,8 @@ def _safetensors(path, tensors):
 
 
 def tiny_whisper(folder):
-    """A one-layer Whisper of random weights, in the files a publisher ships."""
+    """A one-layer Whisper of random weights, in the files a publisher ships. Returns the
+    weights."""
     folder.mkdir(parents=True, exist_ok=True)
     words = ["a", "b", "c"]
     vocab = len(words) + len(SPECIAL) + 2  # two timestamps
@@ -98,6 +99,7 @@ def tiny_whisper(folder):
         ("preprocessor_config.json", {"feature_size": MELS}),
     ):
         (folder / name).write_text(json.dumps(value), "utf-8")
+    return tensors
 
 
 class ConvertWeightsTest(unittest.TestCase):
@@ -106,7 +108,12 @@ class ConvertWeightsTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             src, dst = Path(tmp) / "src", Path(tmp) / "dst"
-            tiny_whisper(src)
+            tensors = tiny_whisper(src)
+            read = convert_weights._tensors(src)
+            self.assertEqual(set(read), set(tensors))
+            for name, x in tensors.items():
+                np.testing.assert_array_equal(read[name], x, name)
+            del read  # a mapped file cannot be deleted on Windows
             convert_weights.convert(src, dst)
             model = ctranslate2.models.Whisper(str(dst), device="cpu")
             self.assertEqual(model.n_mels, MELS)

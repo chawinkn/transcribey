@@ -42,17 +42,17 @@ MODELS = [
     {
         "name": "typhoon",
         "title": "Typhoon Large v3",
-        "note": (
-            "Thai only. Slow on graphics cards with 6 GB. "
-            "Downloads 6.2 GB, then converts it on this computer."
-        ),
+        "note": "Thai only. Slow on graphics cards with 6 GB.",
         "quality": "Good",
         "size": 3_092_284_945,  # converted; the download is bigger
         "slow": True,
         "repo": "typhoon-ai/typhoon-whisper-large-v3",
         "convert": True,
         "terms": {
-            "text": "By downloading, you accept the terms of its publisher.",
+            "text": (
+                "Downloads 6.2 GB, then converts it to 3.1 GB on this computer. "
+                "By downloading, you accept the terms of its publisher."
+            ),
             "url": "https://opentyphoon.ai/tac",
         },
         "source": _source(

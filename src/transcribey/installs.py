@@ -213,11 +213,15 @@ class Installs:
         """In a process of its own, which gives its memory back and can be stopped at once."""
         with self._lock:
             item["phase"] = "converting"
-        args = [sys.executable, "-m", "transcribey.convert_weights", str(src), str(dst)]
-        failed = "converting failed; it needs about 4 GB of free memory"
+        module = "transcribey.convert_weights"
+        args = [sys.executable, "-X", "utf8", "-m", module, str(src), str(dst)]
+        package = Path(__file__).resolve().parents[1]  # -m imports from the working directory first
         try:
-            if diarize.run(args, None, item["stop"].is_set, failed) is None:
+            if diarize.run(args, package, item["stop"].is_set, "converting failed") is None:
                 raise fetch.Cancelled()
         except RuntimeError as e:
-            raise OSError(str(e)) from None  # shown without the exception's type
+            raise OSError(  # an OSError is shown without its type
+                "the model could not be converted. This needs about 4 GB of free memory, "
+                f"so close other programs and try again. Details: {e}"
+            ) from None
         return dst

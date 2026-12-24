@@ -241,6 +241,21 @@ class ConvertTest(Base):
         self.assertEqual(sorted(p.name for p in self.folder("typhoon").iterdir()), CONVERTED)
         self.assertEqual(models.model_state(self.data, "typhoon"), "installed")
 
+    def test_the_working_directory_of_the_app_does_not_reach_the_converter(self):
+        (self.root / "numpy.py").write_text("raise ImportError('stray')", "utf-8")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        src = Path(installs.__file__).resolve().parents[1]
+        env = mock.patch.dict(os.environ, {"PYTHONPATH": str(src)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.installs = installs.Installs("data", self.job)
+        self.addCleanup(self.installs.close)
+        self.installs.add("typhoon")
+        item = self.wait("typhoon")
+        self.assertEqual((item["phase"], item["error"]), ("done", None))
+        self.assertEqual(models.model_state(self.data, "typhoon"), "installed")
+
     def test_stop_while_converting_leaves_nothing(self):
         self.child("import time; time.sleep(60)")
         self.installs.add("typhoon")
@@ -259,7 +274,9 @@ class ConvertTest(Base):
             (item["phase"], item["error"]),
             (
                 "error",
-                "Converting failed; it needs about 4 GB of free memory (exit code 1): MemoryError",
+                "The model could not be converted. This needs about 4 GB of free memory, "
+                "so close other programs and try again. "
+                "Details: converting failed (exit code 1): MemoryError",
             ),
         )
         self.assertEqual(self.entries(), ["typhoon"])

@@ -237,6 +237,10 @@
       pct = !step && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
     if (pct === null) bar.removeAttribute("value");
     else bar.value = pct;
+    bar.setAttribute(
+      "aria-label",
+      `${step || "Downloading"} ${modelTitle(name) || "speaker splitting"}`,
+    );
     host.querySelector(".pct").textContent = step || (pct === null ? "Starting" : `${pct}%`);
   }
   const focusPart = (host, part) =>
@@ -295,6 +299,7 @@
     if (kind === "error") notes.push(el("div", { class: "mbad" }, installs[m.name].error));
     if (m.terms && kind !== "have" && kind !== "on") {
       const link = {
+        "data-part": "terms",
         href: m.terms.url,
         target: "_blank",
         rel: "noopener",
@@ -454,7 +459,7 @@
         if (!ACTIVE.includes(installs[name]?.phase)) continue;
         const title = name === "diarizer" ? "Speaker splitting" : modelTitle(name) || name;
         if (item.phase === "done") said.push(`${title} is installed.`);
-        if (item.phase === "error") said.push(`${title} did not download. ${item.error}`);
+        if (item.phase === "error") said.push(`${title} was not installed. ${item.error}`);
       }
       installs = reply.items;
       if (said.length) $("#instLive").textContent = said.join(" ");
