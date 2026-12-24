@@ -156,6 +156,19 @@ def missed_stretches(speech, spans):
     return out
 
 
+# The temporary audio copy speaker splitting writes into <data>/diarizer/.
+SPLIT_PREFIX = "split-"
+
+
+def remove_split_audio(data_dir):
+    """Delete the audio copies an interrupted speaker split left behind."""
+    for f in (Path(data_dir) / "diarizer").glob(SPLIT_PREFIX + "*.wav"):
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:
+            pass  # a locked or odd file must not stop startup or Start over
+
+
 def speaker_name_from(filename):
     stem = Path(filename).stem
     return re.sub(r"^\d+[-_ ]+", "", stem) or stem  # Craig names files "1-name.flac"
