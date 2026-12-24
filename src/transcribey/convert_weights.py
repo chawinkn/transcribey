@@ -57,7 +57,6 @@ class _Module:
 
 
 def convert(src, dst):
-    """The model in the folder src, written to the folder dst."""
     from ctranslate2.converters import transformers
 
     # newer CTranslate2 versions write the class name into config.json
