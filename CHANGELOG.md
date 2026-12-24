@@ -1,5 +1,11 @@
 # transcribey
 
+## 0.12.0
+
+### Minor Changes
+
+- [#66](https://github.com/chawinkn/transcribey/pull/66) [`9b4c37e`](https://github.com/chawinkn/transcribey/commit/9b4c37ed59d843dbbd4288944dba402e7fe992b3) Thanks [@chawinkn](https://github.com/chawinkn)! - Download the Thai models from step 2, without a terminal. OpenThai 2.1 and Pathumma download ready to use. Typhoon downloads 6.2 GB from its publisher, and the app converts it on your computer. The page shows the terms of OpenThai and Typhoon before you download them. A Thai model that you converted earlier still works ([#61](https://github.com/chawinkn/transcribey/issues/61)).
+
 ## 0.11.0
 
 ### Minor Changes
