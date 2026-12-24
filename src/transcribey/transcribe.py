@@ -653,34 +653,17 @@ class Job:
             ids = [i for i in opts.get("recordings", []) if self.project.recording(i)]
             if not ids:
                 return {"error": "Choose at least one recording"}
-            stretch = None
-            if "start" in opts or "end" in opts:
-                t = (opts.get("start"), opts.get("end"))
-                if (
-                    len(ids) != 1
-                    or opts.get("check")
-                    or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in t)
-                    or not 0 <= t[0] < t[1]
-                ):
-                    return {
-                        "error": "A part can only be transcribed again for one recording, "
-                        "with a start and an end"
-                    }
-                stretch = (float(t[0]), float(t[1]))
+            stretch, error = self._stretch(opts, ids)
+            if error:
+                return {"error": error}
             if not opts.get("check") and not stretch:
                 error = self._diarizer_error(ids)
                 if error:
                     return {"error": error}
-            model = source = opts.get("model") or "small"
-            if model in models.MODEL_INFO:
-                folder = models.load_dir(self.project.dir, model)
-                if not folder:
-                    title = models.MODEL_INFO[model]["title"]
-                    return {
-                        "error": f"{title} is not downloaded. "
-                        "Choose or download a speech model in step 2 first."
-                    }
-                source = str(folder)
+            model = opts.get("model") or "small"
+            source, error = self._model_source(model)
+            if error:
+                return {"error": error}
             self._t0 = time.time()
             run = RunOptions(
                 model,
@@ -719,6 +702,34 @@ class Job:
             self._thread.start()
         return {"ok": True}
 
+    def _stretch(self, opts, ids):
+        """(the part to transcribe again or None, why it cannot be or None)"""
+        if "start" not in opts and "end" not in opts:
+            return None, None
+        t = (opts.get("start"), opts.get("end"))
+        if (
+            len(ids) != 1
+            or opts.get("check")
+            or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in t)
+            or not 0 <= t[0] < t[1]
+        ):
+            return None, (
+                "A part can only be transcribed again for one recording, with a start and an end"
+            )
+        return (float(t[0]), float(t[1])), None
+
+    def _model_source(self, model):
+        """(what the model loads from, why it cannot be loaded or None)"""
+        if model not in models.MODEL_INFO:
+            return model, None
+        folder = models.load_dir(self.project.dir, model)
+        if not folder:
+            title = models.MODEL_INFO[model]["title"]
+            return None, (
+                f"{title} is not downloaded. Choose or download a speech model in step 2 first."
+            )
+        return str(folder), None
+
     def _diarizer_error(self, ids):
         """Why a chosen Recording cannot be split, or None."""
         name = next((r["name"] for r in map(self.project.recording, ids) if r and r["split"]), None)
@@ -732,18 +743,20 @@ class Job:
             return f"{name} is set to split speakers. Download speaker splitting in step 1 first."
         return None
 
+    def _ready_engine(self, run):
+        key = (run.source, run.prefer_cpu)
+        # voice detection needs no particular model
+        if self._engine_key != key and not (run.check and self._engine):
+            self._engine = self._engine_key = None
+            self._engine = self.engine_cls(run.source, run.prefer_cpu, self._on_status)
+            self._engine_key = key
+        return self._engine
+
     def _run(self, ids, run):
         t_start = time.time()
         try:
             self._set(phase="loading", message="Getting the model ready…")
-            key = (run.source, run.prefer_cpu)
-            if self._engine_key != key and not (
-                run.check and self._engine
-            ):  # voice detection needs no particular model
-                self._engine = self._engine_key = None
-                self._engine = self.engine_cls(run.source, run.prefer_cpu, self._on_status)
-                self._engine_key = key
-            engine = self._engine
+            engine = self._ready_engine(run)
             self._set(device=engine.device)
             self._t0, done = time.time(), 0.0
             for idx, rid in enumerate(ids):
@@ -783,26 +796,7 @@ class Job:
                         with self._lock:
                             self._st["skipped"] = self._st["skipped"] + [rid]
                         continue
-                for attempt in (0, 1):
-                    try:
-                        done += self._transcribe(engine, rid, name, run, turns)
-                        break
-                    except Exception as e:
-                        if isinstance(e, EngineCrashed):
-                            self._engine = self._engine_key = (
-                                None  # its process is gone; never reuse it
-                            )
-                        if engine.device == "cuda" and attempt == 0 and not self._cancelled:
-                            self._set(
-                                note=f"The graphics card failed while working ({str(e)[:160]}). "
-                                "Switching to the processor, which is slower."
-                            )
-                            self._engine_key = None
-                            engine.use_cpu()
-                            self._engine, self._engine_key = engine, (run.source, True)
-                            self._set(device=engine.device)
-                            continue
-                        raise
+                done += self._transcribe_or_fall_back(engine, rid, name, run, turns)
             self._set(
                 phase="cancelled" if self._cancelled else "done",
                 message="",
@@ -816,6 +810,24 @@ class Job:
             )
         finally:
             self._set(running=False)
+
+    def _transcribe_or_fall_back(self, engine, rid, name, run, turns):
+        for attempt in (0, 1):
+            try:
+                return self._transcribe(engine, rid, name, run, turns)
+            except Exception as e:
+                if isinstance(e, EngineCrashed):
+                    self._engine = self._engine_key = None  # its process is gone
+                if engine.device != "cuda" or attempt or self._cancelled:
+                    raise
+                self._set(
+                    note=f"The graphics card failed while working ({str(e)[:160]}). "
+                    "Switching to the processor, which is slower."
+                )
+                self._engine_key = None
+                engine.use_cpu()
+                self._engine, self._engine_key = engine, (run.source, True)
+                self._set(device=engine.device)
 
     def _audio(self, rid, name):
         a = self.project.audio(rid)
