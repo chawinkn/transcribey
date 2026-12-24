@@ -57,6 +57,41 @@
         </div>
         <div id="upMsg" class="small muted"></div>
         <div class="people" id="people"></div>
+        <fieldset id="conv" class="conv hide">
+          <legend>These recordings are</legend>
+          <label>
+            <input
+              type="radio"
+              name="conv"
+              id="convOne"
+              value="one"
+              aria-labelledby="convOneName"
+              aria-describedby="convOneHint"
+            />
+            <span>
+              <span id="convOneName">One conversation</span>
+              <span class="small muted" id="convOneHint">
+                Recorded at the same time, for example one file per person. Lines are mixed by time.
+              </span>
+            </span>
+          </label>
+          <label>
+            <input
+              type="radio"
+              name="conv"
+              id="convSep"
+              value="separate"
+              aria-labelledby="convSepName"
+              aria-describedby="convSepHint"
+            />
+            <span>
+              <span id="convSepName">Separate conversations</span>
+              <span class="small muted" id="convSepHint">
+                Each recording keeps its own transcript.
+              </span>
+            </span>
+          </label>
+        </fieldset>
       </section>
 
       <section id="s2">
@@ -359,7 +394,7 @@
         <p class="sub">
           Each line looks like
           <code>[time] Speaker: words</code>
-          with everyone merged in time order.
+          <span id="mergeNote">with everyone merged in time order.</span>
           <br />
           Your work is also kept in the
           <code>transcribey_work</code>

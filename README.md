@@ -10,7 +10,7 @@
 
 ## Overview
 
-Transcribey transcribes multi-track, single-speaker, or shared-microphone audio using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and merges the output in time order. By default, each audio file is one speaker. If several people share a file, optional speaker splitting finds who speaks when. A browser review screen lets you listen and edit line by line. Supports Craig multi-track Discord `.zip` exports and standalone audio files.
+Transcribey transcribes multi-track, single-speaker, or shared-microphone audio using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and merges the output in time order, or keeps separate conversations apart. By default, each audio file is one speaker. If several people share a file, optional speaker splitting finds who speaks when. A browser review screen lets you listen and edit line by line. Supports Craig multi-track Discord `.zip` exports and standalone audio files.
 
 > [!NOTE]
 > Everything runs locally on your computer. Audio, transcripts, and models never leave your machine. Not affiliated with Craig or OpenAI.
@@ -26,6 +26,7 @@ Tuned for **Thai and English**, including mixed speech:
 ## Features
 
 - **Multi-track input**: Craig `.zip` archives or individual audio files (FLAC, WAV, MP3, OGG, Opus, M4A). One track per speaker by default.
+- **Separate conversations**: Keep several calls or interviews apart in one project, each with its own transcript.
 - **Speaker splitting** (optional): Separates up to eight speakers in one file, on your computer. Name them, merge them, or move a single line to another speaker.
 - **Local transcription**: Whisper models (`small` to `large-v3`) running on NVIDIA GPUs (CUDA 12) with automatic CPU fallback.
 - **Downloads from the page**: Get or delete general models, and install speaker splitting, without a terminal.
@@ -86,7 +87,9 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
    - One person (default): the whole file is one speaker. Pick the same speaker for several recordings, or **A new person** if the recording shares a speaker and needs its own.
    - **Several people: split automatically**: needs [speaker splitting](#installing-speaker-splitting).
 
-   Lines from all recordings merge by time, so keep unrelated recordings in separate projects: click **Start over** between them.
+   With two or more recordings, choose what they are:
+   - **One conversation** (default): recorded at the same time, for example one file per person. Lines merge by time.
+   - **Separate conversations**: for example, two phone calls. Each recording keeps its own transcript.
 
    ![Add your recording](docs/images/add-recording.png)
 
@@ -109,7 +112,7 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 
    ![Check and fix](docs/images/check-and-fix.png)
 
-4. **Save your work.** Download the transcript as `.txt`, `.srt`, or `.json`.
+4. **Save your work.** Download the transcript as `.txt`, `.srt`, or `.json`. With **Separate conversations**, each download is a `.zip` with one file per recording.
 
    ![Save your work](docs/images/save-ur-work.png)
 

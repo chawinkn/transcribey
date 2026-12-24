@@ -1,5 +1,11 @@
 # transcribey
 
+## 0.11.0
+
+### Minor Changes
+
+- [#65](https://github.com/chawinkn/transcribey/pull/65) [`1082a12`](https://github.com/chawinkn/transcribey/commit/1082a123eedbbdd94c9d630b917d406546deb9c9) Thanks [@chawinkn](https://github.com/chawinkn)! - Keep several calls or interviews apart in one project. With two or more recordings, step 1 asks whether they are **One conversation**, as before, or **Separate conversations**. Separate conversations list their lines under each recording, and each download is a `.zip` with one file per recording ([#63](https://github.com/chawinkn/transcribey/issues/63)).
+
 ## 0.10.1
 
 ### Patch Changes

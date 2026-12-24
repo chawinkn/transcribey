@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeEngine, upload, wav
+from helpers import FakeEngine, seg, upload, wav
 
 from transcribey import __main__, diarize, server
 from transcribey.project import Project
@@ -36,6 +36,38 @@ class ServerTest(unittest.TestCase):
         c.request(method, path, headers=headers or {})
         r = c.getresponse()
         return r.status, r.getheader("Content-Type"), r.read()
+
+    def test_separate_route_and_downloads(self):
+        p = self.srv.project
+        upload(p, "1-a.wav", wav()), upload(p, "2-b.wav", wav())
+        for r in p.state()["recordings"]:
+            p.replace_lines(r["id"], [seg(0, "hello")])
+
+        def post(body):
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+            self.addCleanup(c.close)
+            c.request("POST", "/api/separate", json.dumps(body))
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+
+        def download():
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+            self.addCleanup(c.close)
+            c.request("GET", "/export.srt")
+            r = c.getresponse()
+            r.read()
+            return r.getheader("Content-Type"), r.getheader("Content-Disposition")
+
+        for bad in ({}, {"separate": "true"}, {"separate": 1}):
+            self.assertEqual(post(bad), (400, {"error": "separate must be true or false"}))
+        self.assertIs(p.state()["separate"], False)
+        self.assertEqual(
+            download(), ("text/plain; charset=utf-8", 'attachment; filename="transcript.srt"')
+        )
+        self.assertEqual(post({"separate": True}), (200, {"ok": True}))
+        self.assertEqual(
+            download(), ("application/zip", 'attachment; filename="transcript-srt.zip"')
+        )
 
     def test_pages_and_assets(self):
         status, ctype, body = self.request("GET", "/")

@@ -49,6 +49,14 @@ def add_line(p, b):
     return {"line": line} if line else ({"error": "Could not add a Line there"}, 400)
 
 
+def set_separate(p, b):
+    on = b.get("separate")
+    if not isinstance(on, bool):
+        return {"error": "separate must be true or false"}, 400
+    p.set_separate(on)
+    return OK
+
+
 # JSON POST routes: path -> (project, job, body) -> response, or (response, status code).
 # Mutators return None.
 POST = {
@@ -60,6 +68,7 @@ POST = {
     "/api/missed/dismiss": lambda p, j, b: (
         p.dismiss_missed(b.get("rec"), b.get("start"), b.get("end")) or OK
     ),
+    "/api/separate": lambda p, j, b: set_separate(p, b),
     "/api/speaker": lambda p, j, b: p.rename_speaker(b.get("id"), b.get("name")) or OK,
     "/api/speaker/merge": lambda p, j, b: p.merge_speakers(b.get("from"), b.get("into")) or OK,
     "/api/recording": update_recording,
@@ -161,12 +170,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.serve_audio(u.path[7:])
             m = re.fullmatch(r"/export\.(txt|srt|json)", u.path)
             if m:
-                body, ctype = self.project.export(m.group(1))
+                kind = m.group(1)
+                body, ctype = self.project.export(kind)
+                if ctype == "application/zip":
+                    name = f"transcript-{kind}.zip"
+                else:
+                    name = f"transcript.{kind}"
+                    body, ctype = body.encode("utf-8"), ctype + "; charset=utf-8"
                 return self.send_bytes(
-                    200,
-                    body.encode("utf-8"),
-                    ctype + "; charset=utf-8",
-                    {"Content-Disposition": f'attachment; filename="transcript.{m.group(1)}"'},
+                    200, body, ctype, {"Content-Disposition": f'attachment; filename="{name}"'}
                 )
             self.send_bytes(404, b"Not found", "text/plain")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):

@@ -21,8 +21,8 @@ entry point and ruff settings are in `pyproject.toml`.
 
 ## `project.py`
 
-`Project(data_dir)` owns the state `{recordings, speakers, lines, seq}` behind a private RLock;
-callers never see the lock or the dict.
+`Project(data_dir)` owns the state `{recordings, speakers, lines, seq, separate}` behind a private
+RLock; callers never see the lock or the dict.
 
 - A Recording is `{id, name, file, ext, duration, source, split, speaker}` plus, once set, `run`,
   `speech`, `dismissed`, `deleted_by_hand`, `moved_by_hand` and `turns` (`[start, end, Speaker id]`
@@ -30,10 +30,13 @@ callers never see the lock or the dict.
   (Speaker). `speaker` is null while `split` is true.
 - Reads return copies: `state()`, `recording()`, `turns()` (empty unless split), `audio()`,
   `export()`.
+- `separate` (Separate conversations) changes only what is read. Lines come in the order of their
+  Recordings instead of by time, and `export()` returns a `.zip` with one file per Recording when at
+  least two have Lines.
 - Every mutation locks and saves itself to `project.json` (tmp file + `os.replace`): `add_upload`,
   `edit_lines`, `add_line_after`, `add_line_at`, `delete_line`, `rename_speaker`, `merge_speakers`,
   `update_recording`, `remove_recording`, `replace_lines`, `replace_stretch`, `set_speech`,
-  `dismiss_missed`, `reset`.
+  `dismiss_missed`, `set_separate`, `reset`.
   - A Speaker with no Lines who is no Recording's `speaker` is dropped (`_prune`).
   - `update_recording` changes only the keys given (`name`, `split`, `speaker`). Changing `split`
     keeps each Line's Speaker. `speaker` (an id, or `"new"`) applies only when not split and moves
@@ -198,9 +201,9 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - JSON API under `/api/*`: state, status, transcribe (`recordings`), cancel, lines (updates may
   carry `spk`), line/add (`after`, or `rec` + `start` + `end`), line/delete, missed/dismiss (`rec` +
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
-  `name?`, `split?`, `speaker?`), recording/remove (`id`), reset, upload. The JSON POST routes are
-  in the `POST` dict. `/api/state` returns `recordings`, `speakers`, `lines` and `env`, where
-  `env.diarizer` is `{state, size}`.
+  `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
+  reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
+  `speakers`, `lines`, `separate` and `env`, where `env.diarizer` is `{state, size}`.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
   answer 400 with the reason. `make_server()` creates `Installs` after it takes the port, so a
@@ -209,7 +212,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - While a Recording is in a run, `split`, `speaker` and remove on it answer 400 "Stop the
   transcription first"; `reset` does so during any run.
 - `/audio/<rid>` has hand-rolled Range support (browser seeking needs it). `/export.{txt,srt,json}`
-  downloads the transcript.
+  downloads the transcript, as `application/zip` with Separate conversations.
 - `/api/upload` streams the raw body (name in `?name=`) and accepts audio files or a `.zip` of
   tracks (Craig names them `1-name.flac`; `speaker_name_from` strips the prefix).
 
