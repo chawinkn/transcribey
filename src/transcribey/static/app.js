@@ -60,7 +60,8 @@
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const j = await r.json().catch(() => ({ error: "Bad reply" }));
-    if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+    // a job status carries its run's error and is still a good reply
+    if (!r.ok || (j.error && !j.phase)) throw new Error(j.error || r.statusText);
     return j;
   }
   function el(tag, attrs = {}, ...kids) {
