@@ -19,8 +19,8 @@ def _interrupt(*_):
 
 
 def serve(httpd, job):
-    """Serve until Ctrl+C, SIGTERM or SIGHUP, then stop a running job so it cleans up after
-    itself."""
+    """Serve until Ctrl+C, SIGTERM or SIGHUP, then stop a running job and download so they clean
+    up after themselves."""
     stops = [signal.SIGTERM]
     # an ignored SIGHUP is nohup's doing and stays ignored
     if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
@@ -35,6 +35,7 @@ def serve(httpd, job):
         if job.running:
             job.cancel()
             job.wait(5)
+        httpd.installs.close()
         print("\nBye.")
 
 

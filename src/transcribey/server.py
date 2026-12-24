@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import diarize, transcribe
+from . import diarize, installs, models, transcribe
 
 OK = {"ok": True}
 STATIC = {
@@ -68,9 +68,19 @@ POST = {
 }
 
 
+# JSON POST routes about downloads: path -> (installs, model name) -> why not, or None.
+INSTALL_POST = {
+    "/api/install": installs.Installs.add,
+    "/api/install/cancel": installs.Installs.cancel,
+    "/api/install/remove": installs.Installs.remove,
+}
+
+
 def make_server(host, port, project, job):
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.project, httpd.job = project, job
+    # after the port is taken: a second copy that cannot start must not touch running downloads
+    httpd.installs = installs.Installs(project.dir, job)
     return httpd
 
 
@@ -87,7 +97,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        for k, v in {"Cache-Control": "no-store", **(extra or {})}.items():
+        headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", **(extra or {})}
+        for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -135,13 +146,15 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": self.job.engine_cls.available(),
                     "cuda": transcribe.cuda_count(),
                     "py": sys.version.split()[0],
-                    "models": transcribe.model_catalog(self.project.dir),
+                    "models": models.model_catalog(self.project.dir),
                     "diarizer": {
                         "state": diarize.diarizer_state(self.project.dir),
-                        "command": diarize.install_command(self.project.dir),
+                        "size": diarize.SIZE,
                     },
                 }
                 return self.send_json({**self.project.state(), "env": env})
+            if u.path == "/api/installs":
+                return self.send_json({"items": self.server.installs.status()})
             if u.path == "/api/status":
                 return self.send_json(self.job.status())
             if u.path.startswith("/audio/"):
@@ -206,10 +219,13 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/upload":
                 return self.upload(parse_qs(u.query).get("name", ["audio"])[0])
             body = self.read_json()
-            route = POST.get(u.path)
-            if not route:
+            if u.path in INSTALL_POST:
+                error = INSTALL_POST[u.path](self.server.installs, str(body.get("name")))
+                r = ({"error": error}, 400) if error else OK
+            elif u.path in POST:
+                r = POST[u.path](self.project, self.job, body)
+            else:
                 return self.send_bytes(404, b"Not found", "text/plain")
-            r = route(self.project, self.job, body)
             self.send_json(*(r if isinstance(r, tuple) else (r,)))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass

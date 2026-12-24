@@ -4,7 +4,6 @@ Run: python -m transcribey.install_diarizer [--data DIR]
 """
 
 import argparse
-import hashlib
 import http.client
 import os
 import posixpath
@@ -13,10 +12,9 @@ import shutil
 import signal
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
 
-from . import diarize
+from . import diarize, fetch
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 # TODO: pin the first stable sherpa-onnx release that ships this tool, with its hash; the nightly
@@ -27,34 +25,26 @@ MODEL_URL = (
     + "/speaker-segmentation-models/sherpa-onnx-nemotron-3-diarization-fp32-2026-12-21.tar.bz2"
 )
 MODEL_SHA256 = "89b103771df3407cd8f717dddc05c28b798c1942c7f103c5f6412b077e129d5c"
+MODEL_SIZE = 137_663_605
 
 
-class _HttpsOnly(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not newurl.startswith("https://"):
-            raise OSError(f"refusing a redirect away from https: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def download(url, dest):
-    if not url.startswith("https://"):
-        raise OSError(f"refusing a download without https: {url}")
+def _get(url, dest, on_progress, cancelled, **expected):
+    """A download that prints its progress, unless on_progress takes it."""
     print(f"Downloading {url}")
-    opener = urllib.request.build_opener(_HttpsOnly)
-    with opener.open(url, timeout=60) as r, open(dest, "wb") as f:
-        total = int(r.headers.get("Content-Length") or 0)
-        got, shown = 0, 0
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
-            got += len(chunk)
-            if total and got * 10 // total > shown:
-                shown = got * 10 // total
-                print(f"  {shown * 10}% of {total / 1e6:.0f} MB")
-        if total and got != total:
-            raise OSError(f"the download stopped early ({got} of {total} bytes)")
+    shown = 0
+
+    def tenths(got, total):
+        nonlocal shown
+        if total and got * 10 // total > shown:
+            shown = got * 10 // total
+            print(f"  {shown * 10}% of {total / 1e6:.0f} MB")
+
+    fetch.download(url, dest, on_progress=on_progress or tenths, cancelled=cancelled, **expected)
+
+
+def _check(cancelled):
+    if cancelled and cancelled():
+        raise fetch.Cancelled()
 
 
 def _copy(tar, member, dest):
@@ -100,14 +90,6 @@ def unpack_tool(archive, dest, system):
 
 
 def unpack_model(archive, dest):
-    with open(archive, "rb") as f:
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != MODEL_SHA256:
-        raise OSError(
-            "the downloaded model does not match its expected checksum, so it was not installed"
-        )
     with tarfile.open(archive, "r:bz2") as tar:
         for member in tar.getmembers():
             if posixpath.basename(member.name) == "nemotron-3-diarization.onnx":
@@ -123,22 +105,43 @@ def _replaceable(folder):
     return (folder / "model.onnx").is_file() or not any(folder.iterdir())
 
 
-def install(data_dir, system):
-    """Everything into <data>/diarizer, replacing an earlier install only when complete."""
+def install(data_dir, system, on_progress=None, cancelled=None, prefix="diarizer-"):
+    """Everything into <data>/diarizer, replacing an earlier install only when complete.
+    on_progress(got, total) counts both downloads together."""
     data = Path(data_dir).resolve()
     data.mkdir(parents=True, exist_ok=True)
     final = diarize.diarizer_dir(data)
     if os.path.lexists(final) and not _replaceable(final):
         raise OSError(f"{final} exists and is not a speaker-splitting install. Move it first.")
-    with tempfile.TemporaryDirectory(dir=data, prefix="diarizer-") as tmp:
+    tool_bytes = 0
+
+    def tool_progress(got, total):
+        nonlocal tool_bytes
+        tool_bytes = max(got, total)
+        on_progress(got, tool_bytes + MODEL_SIZE)
+
+    def model_progress(got, total):
+        on_progress(tool_bytes + got, tool_bytes + total)
+
+    with tempfile.TemporaryDirectory(dir=data, prefix=prefix) as tmp:
         tmp = Path(tmp)
         new = tmp / "new"
-        download(TOOL_URL.format(system), tmp / "tool.tar.bz2")
+        url = TOOL_URL.format(system)
+        _get(url, tmp / "tool.tar.bz2", on_progress and tool_progress, cancelled)
         print("Unpacking the tool…")
         unpack_tool(tmp / "tool.tar.bz2", new, system)
-        download(MODEL_URL, tmp / "model.tar.bz2")
-        print("Checking and unpacking the model…")
+        _check(cancelled)
+        _get(
+            MODEL_URL,
+            tmp / "model.tar.bz2",
+            on_progress and model_progress,
+            cancelled,
+            size=MODEL_SIZE,
+            sha256=MODEL_SHA256,
+        )
+        print("Unpacking the model…")
         unpack_model(tmp / "model.tar.bz2", new)
+        _check(cancelled)
         if final.exists():
             final.rename(tmp / "old")
         try:

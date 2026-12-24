@@ -7,10 +7,10 @@ from unittest import mock
 from helpers import FakeEngine, IsolatedEngine, pw, seg, texts, upload, w, wav
 
 from transcribey import convert_model, diarize
+from transcribey.models import MODEL_FILES
 from transcribey.project import Project
 from transcribey.transcribe import (
     CLIP_PAD,
-    MODEL_FILES,
     Job,
 )
 
@@ -222,7 +222,8 @@ class JobTest(unittest.TestCase):
         job = Job(self.p, engine_cls)
         FakeEngine.job = job
         self.assertEqual(
-            job.start({"recordings": ids or [self.sid], "check": True, **opts}), {"ok": True}
+            job.start({"recordings": ids or [self.sid], "check": True, "model": "m", **opts}),
+            {"ok": True},
         )
         job._thread.join(10)
         return job
@@ -677,7 +678,7 @@ class SplitJobTest(unittest.TestCase):
         self.state.return_value = "missing"
         got = self.job()[1]
         self.assertIn("call", got["error"])
-        self.assertIn(diarize.install_command(self.p.dir), got["error"])
+        self.assertIn("Download speaker splitting in step 1", got["error"])
         self.state.return_value = "unsupported"
         self.assertIn("not available", self.job()[1]["error"])
         self.assertEqual(self.job(check=True)[1], {"ok": True})

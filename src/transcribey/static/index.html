@@ -67,30 +67,55 @@
         <p class="sub">
           Whisper, a speech-to-text model, listens to each recording and writes down what was said.
           <br />
-          Everything runs on this computer. The model downloads once, the first time you use it.
+          Everything runs on this computer, and your audio stays here.
         </p>
-        <div class="grid">
-          <div>
-            <div class="labrow">
-              <label for="lang">Language spoken</label>
-              <button
-                type="button"
-                class="info"
-                popovertarget="tip-lang"
-                aria-label="About Language spoken"
-                style="anchor-name: --tip-lang"
-              >
-                i
-              </button>
-              <div id="tip-lang" class="tip" popover style="position-anchor: --tip-lang">
-                Pick
-                <code>Thai</code>
-                for Thai talk, also when people mix in English words. Pick
-                <code>English</code>
-                when everyone speaks English.
-                <code>Detect automatically</code>
-                works for other languages but is weaker on mixed speech.
+        <div class="labrow">
+          <h3 id="modelsHead">Speech model</h3>
+          <button
+            type="button"
+            class="info"
+            popovertarget="tip-model"
+            aria-label="About Speech model"
+            style="anchor-name: --tip-model"
+          >
+            i
+          </button>
+          <div id="tip-model" class="tip" popover style="position-anchor: --tip-model">
+            Quality says how accurate a model is. For the Thai models it is about Thai speech. A
+            bigger download usually means a slower model.
+          </div>
+        </div>
+        <div class="models">
+          <div class="mhead small muted" aria-hidden="true">
+            <span>Model</span>
+            <span>Quality</span>
+            <span class="msize">Size</span>
+          </div>
+          <ul id="modelRows" aria-labelledby="modelsHead"></ul>
+          <div class="mlang">
+            <div>
+              <div class="labrow">
+                <label for="lang">Language spoken</label>
+                <button
+                  type="button"
+                  class="info"
+                  popovertarget="tip-lang"
+                  aria-label="About Language spoken"
+                  style="anchor-name: --tip-lang"
+                >
+                  i
+                </button>
+                <div id="tip-lang" class="tip" popover style="position-anchor: --tip-lang">
+                  Pick
+                  <code>Thai</code>
+                  for Thai talk, also when people mix in English words. Pick
+                  <code>English</code>
+                  when everyone speaks English.
+                  <code>Detect automatically</code>
+                  works for other languages but is weaker on mixed speech.
+                </div>
               </div>
+              <div class="small muted">The language people speak in your recordings.</div>
             </div>
             <select id="lang">
               <option value="th">Thai (mixed with English is fine)</option>
@@ -98,50 +123,30 @@
               <option value="">Detect automatically (weaker on mixed speech)</option>
             </select>
           </div>
-          <div>
-            <div class="labrow">
-              <label for="model">Quality</label>
-              <button
-                type="button"
-                class="info"
-                popovertarget="tip-model"
-                aria-label="About Quality"
-                style="anchor-name: --tip-model"
-              >
-                i
-              </button>
-              <div id="tip-model" class="tip" popover style="position-anchor: --tip-model">
-                Bigger models are more accurate but slower. Each model downloads once, the first
-                time you use it. The Thai models need a one-time install step first; the app shows
-                the command when you pick one.
-              </div>
+        </div>
+        <div class="small muted" id="modelHint"></div>
+        <div class="field">
+          <div class="labrow small">
+            <label for="device">Use</label>
+            <button
+              type="button"
+              class="info"
+              popovertarget="tip-device"
+              aria-label="About Use"
+              style="anchor-name: --tip-device"
+            >
+              i
+            </button>
+            <div id="tip-device" class="tip" popover style="position-anchor: --tip-device">
+              A graphics card (NVIDIA) is much faster than the processor. If it cannot be used, the
+              app switches to the processor by itself.
             </div>
-            <select id="model"></select>
-            <div class="small muted" id="modelHint"></div>
           </div>
-          <div>
-            <div class="labrow">
-              <label for="device">Use</label>
-              <button
-                type="button"
-                class="info"
-                popovertarget="tip-device"
-                aria-label="About Use"
-                style="anchor-name: --tip-device"
-              >
-                i
-              </button>
-              <div id="tip-device" class="tip" popover style="position-anchor: --tip-device">
-                A graphics card (NVIDIA) is much faster than the processor. If it cannot be used,
-                the app switches to the processor by itself.
-              </div>
-            </div>
-            <select id="device">
-              <option value="auto">Graphics card if available</option>
-              <option value="cpu">Processor only</option>
-            </select>
-            <div class="small muted" id="gpuHint"></div>
-          </div>
+          <select id="device">
+            <option value="auto">Graphics card if available</option>
+            <option value="cpu">Processor only</option>
+          </select>
+          <div class="small muted" id="gpuHint"></div>
         </div>
         <details>
           <summary>Optional: teach it names and terms</summary>
@@ -182,7 +187,7 @@
               i
             </button>
             <div id="tip-custom" class="tip" popover style="position-anchor: --tip-custom">
-              <p>Leave this empty to use the Quality choice above.</p>
+              <p>Leave this empty to use the Speech model choice above.</p>
               <p>To try another model, enter one of these:</p>
               <ul>
                 <li>
@@ -213,9 +218,10 @@
           </div>
         </details>
         <div class="row" style="margin-top: 12px">
-          <button class="primary big" id="go">Start transcribing</button>
+          <button class="primary big" id="go" aria-describedby="goNeed">Start transcribing</button>
           <button id="stop" class="hide">Stop</button>
           <span class="small muted" id="goHint"></span>
+          <span class="small muted" id="goNeed"></span>
         </div>
         <div id="job" class="hide">
           <p><b id="jobWho"></b></p>
@@ -225,7 +231,7 @@
           <p id="jobNote" class="small muted"></p>
           <div class="live" id="live"></div>
         </div>
-        <div id="jobEnd"></div>
+        <div id="jobEnd" role="status"></div>
       </section>
 
       <section id="s3" class="hide">
@@ -366,6 +372,7 @@
           <button id="reset" style="margin-left: auto">Start over</button>
         </div>
       </section>
+      <p class="sr" id="instLive" role="status"></p>
       <audio id="player" preload="auto"></audio>
       <div class="playbar hide" id="playbar" data-state="playing">
         <div class="pmeta">

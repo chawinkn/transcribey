@@ -6,7 +6,6 @@ model.onnx."""
 import os
 import platform
 import re
-import shlex
 import subprocess
 import tempfile
 import wave
@@ -16,6 +15,8 @@ from .project import SPLIT_PREFIX
 
 COMMAND = "python -m transcribey.install_diarizer"
 TOOL = "sherpa-onnx-online-speaker-diarization"
+SIZE = 180_000_000  # about what an install downloads: the model and the tool
+NEED = 620_000_000  # about what it takes on disk at its peak: the archives beside the files
 PLATFORMS = {
     ("Linux", "x86_64"): "linux-x64",
     ("Linux", "aarch64"): "linux-arm64",
@@ -30,23 +31,6 @@ _TURN = re.compile(r"\s*(\d+(?:\.\d+)?) -- (\d+(?:\.\d+)?) speaker_(\d+)\s*")
 def platform_name():
     """The sherpa-onnx build for this computer, or None."""
     return PLATFORMS.get((platform.system(), platform.machine()))
-
-
-def install_command(data_dir):
-    """The command that installs speaker splitting for this data folder."""
-    path = str(Path(data_dir).resolve())
-    path = windows_quote(path) if os.name == "nt" else shlex.quote(path)
-    return f"{COMMAND} --data {path}"
-
-
-def windows_quote(path):
-    """The path as typed in cmd or PowerShell; a placeholder when quotes would not keep it
-    literal in both."""
-    if re.fullmatch(r"[\w\\/:.-]+", path):
-        return path
-    if re.search('[$`%"\u201c\u201d\u201e]', path):
-        return "<your data folder>"
-    return f'"{path}"'
 
 
 def diarizer_dir(data_dir):
