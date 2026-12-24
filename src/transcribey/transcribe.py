@@ -357,11 +357,15 @@ class WhisperEngine:
         if clip:
             lo = max(0.0, clip[0] - CLIP_PAD)
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
+        # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more, so the
+        # window's end would be lost.
+        thai = Path(self.model_name).name in models.THAI_MODELS
         segments, info = self._model.transcribe(
             audio,
             language=language or None,
             initial_prompt=prompt or None,
             hotwords=prompt or None,
+            chunk_length=15 if thai else None,
             **DECODE,
         )
         self.language = getattr(info, "language", "")
