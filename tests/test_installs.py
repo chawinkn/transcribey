@@ -2,6 +2,7 @@ import hashlib
 import io
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import FakeEngine, upload, wav
+from test_convert import tiny_whisper
 from test_diarize import archive
 from test_fetch import FileServer
 
@@ -19,6 +21,7 @@ from transcribey import diarize, fetch, install_diarizer, installs, models, tran
 from transcribey.project import Project
 
 FILES = {"model.bin": b"m" * 5000, "config.json": b"c", "vocabulary.txt": b"v"}
+CONVERTED = sorted([*models.MODEL_FILES, "vocabulary.json"])
 
 
 def fake_source(files=FILES):
@@ -158,7 +161,6 @@ class InstallTest(Base):
             self.assertEqual(self.installs.add(name), "Unknown model")
             self.assertEqual(self.installs.cancel(name), "Unknown model")
             self.assertEqual(self.installs.remove(name), "Unknown model")
-        self.assertEqual(self.installs.add("typhoon"), "This model cannot be downloaded")
         self.assertEqual(self.installs.remove("small"), "This model cannot be deleted")
         self.assertEqual(self.installs.status(), {})
 
@@ -204,6 +206,87 @@ class InstallTest(Base):
             [i["phase"] for i in self.installs.status().values()], ["cancelled", "cancelled"]
         )
         self.assertEqual(self.entries(), [])
+
+
+class ConvertTest(Base):
+    def setUp(self):
+        super().setUp()
+        source = self.root / "source"
+        tiny_whisper(source)
+        files = {p.name: p.read_bytes() for p in source.iterdir()}
+        self.total = sum(map(len, files.values()))
+        info = {**models.MODEL_INFO["typhoon"], "source": fake_source(files), "size": 1000}
+        patcher = mock.patch.dict(models.MODEL_INFO, {"typhoon": info})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.server.files.update({f"/someone/model/resolve/abc/{n}": d for n, d in files.items()})
+
+    def child(self, code):
+        real = diarize.run
+        patch(
+            self,
+            diarize,
+            "run",
+            lambda args, *rest: real([sys.executable, "-c", code], *rest),
+        )
+
+    def test_a_download_is_converted_and_installed(self):
+        self.assertIsNone(self.installs.add("typhoon"))
+        item = self.wait("typhoon")
+        self.assertEqual(
+            item, {"phase": "done", "got": self.total, "total": self.total, "error": None}
+        )
+        self.assertEqual(self.entries(), ["typhoon"])
+        self.assertEqual(sorted(p.name for p in self.folder("typhoon").iterdir()), CONVERTED)
+        self.assertEqual(models.model_state(self.data, "typhoon"), "installed")
+
+    def test_the_working_directory_of_the_app_does_not_reach_the_converter(self):
+        (self.root / "numpy.py").write_text("raise ImportError('stray')", "utf-8")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        src = Path(installs.__file__).resolve().parents[1]
+        env = mock.patch.dict(os.environ, {"PYTHONPATH": str(src)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.installs = installs.Installs("data", self.job)
+        self.addCleanup(self.installs.close)
+        self.installs.add("typhoon")
+        item = self.wait("typhoon")
+        self.assertEqual((item["phase"], item["error"]), ("done", None))
+        self.assertEqual(models.model_state(self.data, "typhoon"), "installed")
+
+    def test_stop_while_converting_leaves_nothing(self):
+        self.child("import time; time.sleep(60)")
+        self.installs.add("typhoon")
+        self.wait("typhoon", ("converting",))
+        self.assertEqual(self.installs.add("typhoon"), "Already downloading")
+        self.installs.cancel("typhoon")
+        self.assertEqual(self.wait("typhoon")["phase"], "cancelled")
+        self.assertEqual(self.entries(), [])
+
+    def test_a_failed_conversion_says_why_and_keeps_the_earlier_folder(self):
+        self.child("raise SystemExit('MemoryError')")
+        self.write("typhoon", {"config.json": b"earlier"})
+        self.installs.add("typhoon")
+        item = self.wait("typhoon")
+        self.assertEqual(
+            (item["phase"], item["error"]),
+            (
+                "error",
+                "The model could not be converted. This needs about 4 GB of free memory, "
+                "so close other programs and try again. "
+                "Details: converting failed (exit code 1): MemoryError",
+            ),
+        )
+        self.assertEqual(self.entries(), ["typhoon"])
+        self.assertEqual((self.folder("typhoon") / "config.json").read_bytes(), b"earlier")
+
+    def test_the_disk_needs_room_for_the_download_and_the_converted_model(self):
+        usage = namedtuple("usage", "total used free")(1, 1, self.total + installs.SPARE)
+        with mock.patch.object(shutil, "disk_usage", return_value=usage):
+            self.installs.add("typhoon")
+            item = self.wait("typhoon")
+        self.assertIn("Not enough free disk space", item["error"])
 
 
 class RemoveTest(Base):
@@ -421,11 +504,11 @@ class CatalogTest(unittest.TestCase):
     def test_every_source_is_pinned(self):
         for m in models.MODELS:
             source = m["source"]
-            if source:
-                self.assertRegex(source["revision"], r"^[0-9a-f]{40}$")
-                self.assertIn("model.bin", source["files"])
-                for _, sha256 in source["files"].values():
-                    self.assertRegex(sha256, r"^[0-9a-f]{64}$")
+            self.assertRegex(source["revision"], r"^[0-9a-f]{40}$", m["name"])
+            weights = ".safetensors" if m.get("convert") else "model.bin"
+            self.assertTrue(any(f.endswith(weights) for f in source["files"]))
+            for _, sha256 in source["files"].values():
+                self.assertRegex(sha256, r"^[0-9a-f]{64}$")
 
 
 if __name__ == "__main__":

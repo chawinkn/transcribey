@@ -23,7 +23,7 @@
   const svg = (size, path) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
   const STORE = "transcribey.model",
-    ACTIVE = ["waiting", "downloading", "checking"],
+    ACTIVE = ["waiting", "downloading", "checking", "converting"],
     TRASH = svg(18, "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"),
     DOWN = svg(16, "M12 4v11M7 11l5 5 5-5M5 20h14"),
     UNVERIFIED =
@@ -191,10 +191,9 @@
   const modelTitle = (name) => models().find((m) => m.name === name)?.title;
   const bytes = (n) => (n >= 4e8 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
   // what a thing that is not installed offers
-  function stage(name, downloadable) {
+  function stage(name) {
     const phase = installs[name]?.phase;
     if (ACTIVE.includes(phase)) return phase === "waiting" ? "waiting" : "busy";
-    if (!downloadable) return "none";
     return phase === "error" ? "error" : "get";
   }
   function iconButton(icon, attrs, ...kids) {
@@ -234,15 +233,15 @@
     const bar = host.querySelector("progress");
     if (!bar) return;
     const { phase, got, total } = installs[name] || {},
-      checking = phase === "checking",
-      pct = !checking && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
+      step = { checking: "Checking", converting: "Converting" }[phase],
+      pct = !step && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
     if (pct === null) bar.removeAttribute("value");
     else bar.value = pct;
-    host.querySelector(".pct").textContent = checking
-      ? "Checking"
-      : pct === null
-        ? "Starting"
-        : `${pct}%`;
+    bar.setAttribute(
+      "aria-label",
+      `${step || "Downloading"} ${modelTitle(name) || "speaker splitting"}`,
+    );
+    host.querySelector(".pct").textContent = step || (pct === null ? "Starting" : `${pct}%`);
   }
   const focusPart = (host, part) =>
     (
@@ -296,23 +295,25 @@
       );
   }
   function modelNote(m, kind) {
-    if (kind === "error") return [el("span", { class: "mbad" }, installs[m.name].error)];
-    if (kind !== "none") return [];
-    return [
-      el(
-        "span",
-        { class: "muted" },
-        m.state === "incomplete" ? "Incomplete. Run again: " : "To install it, run: ",
-        code(`python -m transcribey.convert_model ${m.name}`),
-        ", then reload this page.",
-      ),
-    ];
+    const notes = [];
+    if (kind === "error") notes.push(el("div", { class: "mbad" }, installs[m.name].error));
+    if (m.terms && kind !== "have" && kind !== "on") {
+      const link = {
+        "data-part": "terms",
+        href: m.terms.url,
+        target: "_blank",
+        rel: "noopener",
+        "aria-label": `Read the terms for ${m.title}`,
+      };
+      notes.push(
+        el("div", { class: "muted" }, `${m.terms.text} `, el("a", link, "Read the terms")),
+      );
+    }
+    return notes;
   }
   async function removeModel(m, row) {
-    const after = m.downloadable
-      ? "You can download it again."
-      : "You can install it again with convert_model.";
-    if (await ask(`Delete ${m.title}? This frees ${bytes(m.size)}. ${after}`, { ok: "Delete" })) {
+    const question = `Delete ${m.title}? This frees ${bytes(m.size)}. You can download it again.`;
+    if (await ask(question, { ok: "Delete" })) {
       try {
         await api("/api/install/remove", { name: m.name });
       } catch (e) {
@@ -331,7 +332,6 @@
   }
   function rowAction(m, kind, row) {
     if (kind === "on") return [el("span", { class: "inuse" }, "In use")];
-    if (kind === "none") return [];
     if (kind !== "have") return dlControls(m.name, m.title, kind);
     const use = {
       type: "button",
@@ -356,7 +356,7 @@
     for (const m of models()) {
       const row = document.querySelector(`.mrow[data-name="${CSS.escape(m.name)}"]`),
         have = m.name === use ? "on" : "have",
-        kind = m.state === "installed" ? have : stage(m.name, m.downloadable),
+        kind = m.state === "installed" ? have : stage(m.name),
         del = m.removable && kind !== "on" && kind !== "waiting" && kind !== "busy",
         error = kind === "error" ? installs[m.name].error : "";
       repaint(row, JSON.stringify([kind, del, error, m.state]), () => {
@@ -377,7 +377,7 @@
             ? ""
             : d.state === "unsupported"
               ? "unsupported"
-              : stage("diarizer", true),
+              : stage("diarizer"),
         error = kind === "error" ? installs.diarizer.error : "";
       if (!kind && host.contains(document.activeElement))
         document.querySelector(`[data-key="who-${CSS.escape(host.dataset.split)}"]`)?.focus();
@@ -459,7 +459,7 @@
         if (!ACTIVE.includes(installs[name]?.phase)) continue;
         const title = name === "diarizer" ? "Speaker splitting" : modelTitle(name) || name;
         if (item.phase === "done") said.push(`${title} is installed.`);
-        if (item.phase === "error") said.push(`${title} did not download. ${item.error}`);
+        if (item.phase === "error") said.push(`${title} was not installed. ${item.error}`);
       }
       installs = reply.items;
       if (said.length) $("#instLive").textContent = said.join(" ");

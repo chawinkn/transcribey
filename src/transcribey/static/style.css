@@ -1093,6 +1093,10 @@ textarea {
   color: var(--bad);
   overflow-wrap: anywhere;
 }
+.mmore a {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .rowhint.split {
   display: flex;
   flex-wrap: wrap;
@@ -1116,6 +1120,16 @@ progress {
 }
 .rowhint.split progress {
   inline-size: 160px;
+}
+progress:not([value]) {
+  background: var(--btn-grad) no-repeat var(--line);
+  background-size: 40% 100%;
+  animation: sweep 1.2s ease-in-out infinite alternate;
+}
+@keyframes sweep {
+  to {
+    background-position: 100% 0;
+  }
 }
 progress::-webkit-progress-bar {
   background: transparent;
@@ -1382,6 +1396,10 @@ dialog .row {
   .drop.over .wave i,
   .newtag {
     animation: none;
+  }
+  progress:not([value]) {
+    animation: none;
+    background-image: none;
   }
 }
 .playbar {

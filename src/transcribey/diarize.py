@@ -82,8 +82,8 @@ def _write_wav(audio_path, wav_path, cancelled):
     return True
 
 
-def _run(args, cwd, cancelled):
-    """What the tool printed on both streams; None when cancelled."""
+def run(args, cwd, cancelled, failed):
+    """What a program printed on both streams; None when cancelled. failed starts the error."""
     proc = subprocess.Popen(
         args,
         cwd=cwd,
@@ -115,7 +115,7 @@ def _run(args, cwd, cancelled):
             if line.strip() and not _TURN.fullmatch(line)
         ]
         raise RuntimeError(
-            f"speaker splitting failed (exit code {proc.returncode}): "
+            f"{failed} (exit code {proc.returncode}): "
             f"{useful[-1][:300] if useful else 'no message'}"
         )
     return output
@@ -130,7 +130,7 @@ def turns(audio_path, data_dir, cancelled):
         if not _write_wav(audio_path, tmp, cancelled):
             return None
         # file names relative to the folder keep a non-ASCII data folder out of the arguments
-        output = _run(
+        output = run(
             [
                 os.path.abspath(tool_path(data_dir)),
                 "--model=model.onnx",
@@ -142,6 +142,7 @@ def turns(audio_path, data_dir, cancelled):
             ],
             folder,
             cancelled,
+            "speaker splitting failed",
         )
         return None if output is None else parse_turns(output)
     finally:

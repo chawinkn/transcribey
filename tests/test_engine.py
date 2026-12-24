@@ -45,10 +45,7 @@ class ModelCatalogTest(unittest.TestCase):
                 "pathumma": (True, "incomplete", True),
             },
         )
-        self.assertEqual(
-            {n for n, m in catalog.items() if m["downloadable"]},
-            {"large-v3", "large-v3-turbo", "medium", "small"},
-        )
+        self.assertEqual({n for n, m in catalog.items() if "terms" in m}, {"openthai", "typhoon"})
         self.assertEqual(
             {n for n, m in catalog.items() if m["slow"]},
             {"medium", "large-v3-turbo", "large-v3", "openthai", "typhoon", "pathumma"},
@@ -67,6 +64,14 @@ class ModelCatalogTest(unittest.TestCase):
                 {m["name"]: m["state"] for m in model_catalog(d) if m["thai"]},
                 {"openthai": "missing", "typhoon": "missing", "pathumma": "missing"},
             )
+
+    def test_a_thai_folder_without_a_license_is_installed(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "models" / "openthai"
+            folder.mkdir(parents=True)
+            for f in MODEL_FILES:
+                (folder / f).write_bytes(b"")
+            self.assertEqual(models.model_state(d, "openthai"), "installed")
 
     def test_the_cached_folder_needs_every_file(self):
         from huggingface_hub import try_to_load_from_cache

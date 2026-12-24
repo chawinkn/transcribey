@@ -675,7 +675,11 @@ class Job:
             if model in models.MODEL_INFO:
                 folder = models.load_dir(self.project.dir, model)
                 if not folder:
-                    return {"error": self._model_error(model)}
+                    title = models.MODEL_INFO[model]["title"]
+                    return {
+                        "error": f"{title} is not downloaded. "
+                        "Choose or download a speech model in step 2 first."
+                    }
                 source = str(folder)
             self._t0 = time.time()
             run = RunOptions(
@@ -714,21 +718,6 @@ class Job:
             self._thread = threading.Thread(target=self._run, daemon=True, args=(ids, run))
             self._thread.start()
         return {"ok": True}
-
-    def _model_error(self, model):
-        info = models.MODEL_INFO[model]
-        if info["source"]:
-            return (
-                f"{info['title']} is not downloaded. "
-                "Choose or download a speech model in step 2 first."
-            )
-        command = f"python -m transcribey.convert_model {model}"
-        state, missing = models.folder_state(self.project.dir, model)
-        if state == "missing":
-            return f"The {model} model is not installed yet. Run: {command}"
-        return (
-            f"The {model} model is incomplete (missing {', '.join(missing)}). Run again: {command}"
-        )
 
     def _diarizer_error(self, ids):
         """Why a chosen Recording cannot be split, or None."""

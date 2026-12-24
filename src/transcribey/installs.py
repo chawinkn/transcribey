@@ -2,6 +2,7 @@
 
 import queue
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -13,7 +14,7 @@ DIARIZER = "diarizer"
 PART = ".part-"
 SPARE = 200_000_000
 STALE = 3600  # seconds without a write before a leftover is nobody's
-ACTIVE = ("waiting", "downloading", "checking")
+ACTIVE = ("waiting", "downloading", "checking", "converting")
 
 
 def _discard(path):
@@ -64,10 +65,8 @@ class Installs:
                 model = models.MODEL_INFO.get(name)
                 if not model:
                     return "Unknown model"
-                if not model["source"]:
-                    return "This model cannot be downloaded"
                 state = models.model_state(self.data, name)
-                total = model["size"]
+                total = models.download_size(model)
             if self._in_line(name):
                 return "Already downloading"
             if state == "installed":
@@ -184,10 +183,11 @@ class Installs:
 
     def _model(self, name, item):
         model = models.MODEL_INFO[name]
-        source, total = model["source"], model["size"]
+        source, total = model["source"], models.download_size(model)
+        convert = model.get("convert")
         final = models.model_dir(self.data, name)
         final.parent.mkdir(parents=True, exist_ok=True)
-        _check_space(final.parent, total)
+        _check_space(final.parent, total + (model["size"] if convert else 0))
         with tempfile.TemporaryDirectory(dir=final.parent, prefix=PART) as tmp:
             new = Path(tmp) / "new"
             new.mkdir()
@@ -202,7 +202,26 @@ class Installs:
                     cancelled=item["stop"].is_set,
                 )
                 done += size
+            if convert:
+                new = self._convert(item, new, Path(tmp) / "converted")
             if item["stop"].is_set():
                 raise fetch.Cancelled()
             _discard(final)  # only an incomplete folder can be here
             new.rename(final)
+
+    def _convert(self, item, src, dst):
+        """In a process of its own, which gives its memory back and can be stopped at once."""
+        with self._lock:
+            item["phase"] = "converting"
+        module = "transcribey.convert_weights"
+        args = [sys.executable, "-X", "utf8", "-m", module, str(src), str(dst)]
+        package = Path(__file__).resolve().parents[1]  # -m imports from the working directory first
+        try:
+            if diarize.run(args, package, item["stop"].is_set, "converting failed") is None:
+                raise fetch.Cancelled()
+        except RuntimeError as e:
+            raise OSError(  # an OSError is shown without its type
+                "the model could not be converted. This needs about 4 GB of free memory, "
+                f"so close other programs and try again. Details: {e}"
+            ) from None
+        return dst

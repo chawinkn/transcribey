@@ -45,7 +45,7 @@ The Whisper model that a transcription run uses. The page lists general models a
 _Avoid_: Quality (that is the rating, not the model), engine
 
 **Thai model**:
-A Whisper model fine-tuned for Thai, offered as an optional alternative to the general Whisper models.
+A Whisper model fine-tuned for Thai, offered as an optional alternative to the general Whisper models. Some are converted on this machine after the download.
 _Avoid_: Fine-tuned model, custom model
 
 **Installed** (of a Speech model or speaker splitting):
