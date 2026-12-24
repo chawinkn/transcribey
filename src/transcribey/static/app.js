@@ -611,7 +611,24 @@
       c.title = c.disabled ? "Stop the transcription first" : "";
     }
   }
+  function renderConv() {
+    $("#conv").classList.toggle("hide", S.recordings.length < 2);
+    $(S.separate ? "#convSep" : "#convOne").checked = true;
+  }
+  for (const input of document.querySelectorAll('[name="conv"]'))
+    input.onchange = async () => {
+      try {
+        await api("/api/separate", { separate: input.value === "separate" });
+      } catch (e) {
+        renderConv();
+        await tell(e.message);
+        $('[name="conv"]:checked').focus();
+        return;
+      }
+      await refresh();
+    };
   function renderPeople() {
+    renderConv();
     const box = $("#people");
     box.textContent = "";
     if (!S.recordings.length) {
@@ -1163,11 +1180,34 @@
         end: m.end,
       })),
     );
+  const apart = () => S.separate && S.recordings.length > 1;
+  function byPlace(a, b) {
+    const at = (x) => S.recordings.findIndex((r) => r.id === x.rec);
+    return (apart() ? at(a) - at(b) : 0) || a.start - b.start;
+  }
   function shown() {
     const ls = visible();
-    return $("#filter").value === "mixed"
-      ? ls
-      : [...ls, ...rows()].sort((a, b) => a.start - b.start);
+    return $("#filter").value === "mixed" ? ls : [...ls, ...rows()].sort(byPlace);
+  }
+  function recHead(id) {
+    const n = linesIn(id);
+    return el(
+      "h3",
+      { class: "rechead" },
+      el("span", {}, rec(id)?.name || "?"),
+      el("span", { class: "small muted" }, `${n} line${n === 1 ? "" : "s"}`),
+    );
+  }
+  function renderSave() {
+    const zip = S.separate && new Set(S.lines.map((l) => l.rec)).size > 1;
+    for (const a of document.querySelectorAll("#s4 a.btn"))
+      a.textContent = a.textContent.replace(
+        /\(\.\w+\)/,
+        `(.${zip ? "zip" : a.pathname.split(".").pop()})`,
+      );
+    $("#mergeNote").textContent = zip
+      ? "and each recording is its own file inside the .zip."
+      : "with everyone merged in time order.";
   }
   function nextCheck(id) {
     const v = shown(),
@@ -1274,7 +1314,13 @@
     for (const id of ["#s3", "#s4"]) $(id).classList.toggle("hide", !S.lines.length);
     counts();
     renderSpeakers();
+    renderSave();
+    let under = null;
     for (const l of shown()) {
+      if (apart() && l.rec !== under) {
+        under = l.rec;
+        list.append(recHead(under));
+      }
       if (l.row) {
         list.append(missedRow(l));
         continue;
@@ -1361,7 +1407,7 @@
                   await flush();
                   const r = await api("/api/line/add", { after: l.id });
                   S.lines.push(r.line);
-                  S.lines.sort((a, b) => a.start - b.start);
+                  S.lines.sort(byPlace);
                   renderLines();
                   document.querySelector(`[data-id="${r.line.id}"] textarea`)?.focus();
                 },

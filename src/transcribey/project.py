@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 import re
@@ -216,6 +217,45 @@ def speaker_name_from(filename):
     return re.sub(r"^\d+[-_ ]+", "", stem) or stem  # Craig names files "1-name.flac"
 
 
+def file_names(names, ext):
+    """One file name per name that Windows and macOS accept, no two equal without case."""
+    out, taken = [], set()
+    for name in names:
+        base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).rstrip(". ") or "recording"
+        file, n = f"{base}.{ext}", 2
+        while file.casefold() in taken:
+            file, n = f"{base} ({n}).{ext}", n + 1
+        taken.add(file.casefold())
+        out.append(file)
+    return out
+
+
+def transcript(kind, lines, names):
+    """The text of one downloaded file, and its content type."""
+    if kind == "txt":
+        return "\n".join(
+            f"[{hms(ln['start'])}] {names.get(ln['spk'], '?')}: {ln['text']}" for ln in lines
+        ) + "\n", "text/plain"
+    if kind == "srt":
+        out = [
+            f"{i}\n{srt_time(ln['start'])} --> {srt_time(max(ln['end'], ln['start'] + 0.3))}\n"
+            f"{names.get(ln['spk'], '?')}: {ln['text']}\n"
+            for i, ln in enumerate(lines, 1)
+        ]
+        return "\n".join(out), "text/plain"
+    data = [
+        {
+            "speaker": names.get(ln["spk"], "?"),
+            "start": ln["start"],
+            "end": ln["end"],
+            "text": ln["text"],
+            "reviewed": ln["ok"],
+        }
+        for ln in lines
+    ]
+    return json.dumps(data, ensure_ascii=False, indent=1), "application/json"
+
+
 def probe_duration(path):
     """Length in seconds, or None when the file does not say (streamed FLAC from Craig often
     doesn't)."""
@@ -237,12 +277,12 @@ class Project:
     def __init__(self, data_dir):
         self.dir = Path(data_dir)
         self._lock = threading.RLock()
-        self._p = {"recordings": [], "speakers": [], "lines": [], "seq": 0}
+        self._p = {"recordings": [], "speakers": [], "lines": [], "seq": 0, "separate": False}
         self._backup_due = False
         try:
             d = json.loads((self.dir / "project.json").read_text(encoding="utf-8"))
             if "recordings" not in d:
-                self._p = _migrate(d)
+                self._p = {**_migrate(d), "separate": False}
                 self._backup_due = True
             else:
                 self._p = {
@@ -250,6 +290,7 @@ class Project:
                     "speakers": d["speakers"],
                     "lines": d["lines"],
                     "seq": d.get("seq", len(d["lines"])),
+                    "separate": d.get("separate") is True,
                 }
         except FileNotFoundError:
             pass
@@ -350,7 +391,12 @@ class Project:
 
     def _sorted_lines(self):
         order = {r["id"]: i for i, r in enumerate(self._p["recordings"])}
-        return sorted(self._p["lines"], key=lambda ln: (ln["start"], order.get(ln["rec"], 0)))
+
+        def place(ln):
+            i = order.get(ln["rec"], 0)
+            return (i, ln["start"]) if self._p["separate"] else (ln["start"], i)
+
+        return sorted(self._p["lines"], key=place)
 
     def state(self):
         """Each Line carries its review flags; a Recording is "touched" when a Line of it was
@@ -362,6 +408,7 @@ class Project:
                     "recordings": self._p["recordings"],
                     "speakers": self._p["speakers"],
                     "lines": self._sorted_lines(),
+                    "separate": self._p["separate"],
                 }
             )
         for ln in st["lines"]:
@@ -400,32 +447,28 @@ class Project:
             mime = MIME.get(rec.get("ext", ""), "application/octet-stream") if rec else None
         return (path, mime) if path and path.exists() else None
 
+    def set_separate(self, on):
+        with self._lock:
+            self._p["separate"] = on
+            self._save()
+
     def export(self, kind):
+        """(text, content type) of the download. With separate conversations and Lines in two or
+        more Recordings, (bytes of a .zip with one file per such Recording, "application/zip")."""
         with self._lock:
             L = copy.deepcopy(self._sorted_lines())
             names = {s["id"]: s["name"] for s in self._p["speakers"]}
-        if kind == "txt":
-            return "\n".join(
-                f"[{hms(ln['start'])}] {names.get(ln['spk'], '?')}: {ln['text']}" for ln in L
-            ) + "\n", "text/plain"
-        if kind == "srt":
-            out = [
-                f"{i}\n{srt_time(ln['start'])} --> {srt_time(max(ln['end'], ln['start'] + 0.3))}\n"
-                f"{names.get(ln['spk'], '?')}: {ln['text']}\n"
-                for i, ln in enumerate(L, 1)
-            ]
-            return "\n".join(out), "text/plain"
-        data = [
-            {
-                "speaker": names.get(ln["spk"], "?"),
-                "start": ln["start"],
-                "end": ln["end"],
-                "text": ln["text"],
-                "reviewed": ln["ok"],
-            }
-            for ln in L
-        ]
-        return json.dumps(data, ensure_ascii=False, indent=1), "application/json"
+            separate = self._p["separate"]
+            recordings = [(r["id"], r["name"]) for r in self._p["recordings"]]
+        parts = [(name, [ln for ln in L if ln["rec"] == rid]) for rid, name in recordings]
+        parts = [part for part in parts if part[1]]
+        if not separate or len(parts) < 2:
+            return transcript(kind, L, names)
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for file, (_, lines) in zip(file_names([name for name, _ in parts], kind), parts):
+                z.writestr(file, transcript(kind, lines, names)[0])
+        return out.getvalue(), "application/zip"
 
     def add_upload(self, fileobj, length, name):
         name = Path(name).name or "audio"
@@ -790,7 +833,7 @@ class Project:
         """Forget everything. Only removes our own files (project.json, its pre-migration backup,
         audio/), not the whole folder."""
         with self._lock:
-            self._p.update(recordings=[], speakers=[], lines=[], seq=0)
+            self._p.update(recordings=[], speakers=[], lines=[], seq=0, separate=False)
             self._backup_due = False
             (self.dir / "project.json").unlink(missing_ok=True)
             (self.dir / "project.v1.json").unlink(missing_ok=True)
