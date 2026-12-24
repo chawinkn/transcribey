@@ -388,8 +388,9 @@
 
   // Step 3: Speakers
   async function merge(from, into) {
+    const n = S.lines.filter((l) => l.spk === from.id).length;
     const ok = await ask(
-      `Merge ${from.name} into ${into.name}? All their lines move. This can't be undone.`,
+      `Merge ${from.name} into ${into.name}? ${n} line${n === 1 ? " moves" : "s move"}. This can't be undone.`,
       { ok: "Merge" },
     );
     if (ok) {
