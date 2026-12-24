@@ -36,10 +36,14 @@ _Avoid_: Weak word, low-probability word
 A stretch of a Recording where someone spoke but no Line holds the words: either no Line covers it, or a Line covers it with far too little text for its length.
 _Avoid_: Gap (that also means real silence between Lines), dropped Line
 
+**Speech model**:
+The Whisper model that a transcription run uses. The page lists general models and Thai models, each with a quality rating.
+_Avoid_: Quality (that is the rating, not the model), engine
+
 **Thai model**:
 A Whisper model fine-tuned for Thai, offered as an optional alternative to the general Whisper models.
 _Avoid_: Fine-tuned model, custom model
 
-**Installed** (of a Thai model or speaker splitting):
-Present on this machine and ready to use. A Thai model that is not installed cannot be chosen for a transcription run, and a full run that includes a Split Recording cannot start until speaker splitting is installed.
+**Installed** (of a Speech model or speaker splitting):
+Present on this machine and ready to use. A listed Speech model that is not installed cannot be chosen for a transcription run, and a full run that includes a Split Recording cannot start until speaker splitting is installed.
 _Avoid_: Downloaded, converted

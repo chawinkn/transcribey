@@ -96,7 +96,7 @@ Light and dark follow the system setting. There is no manual switch.
 - Light ground: a two-colour gradient, lavender to pink (`#e2e5f1` to `#ebe3f0`).
 - Dark ground: pure black with a 56px grid. The grid fades out from the window centre (solid to 40%, gone by 90%), lines at 10% white.
 - Panels are frosted glass: `--glass` fill, `--glass-edge` border, `backdrop-filter: blur(19px) saturate(140%)`, shadow `--lift`. The player bar and the sticky toolbar use a lighter blur (16px).
-- Pearl surfaces (play, + line below, player bar buttons) use `--pearl`, and brighten to `--pearl-hover` on hover.
+- Pearl surfaces (play, + line below, player bar buttons, and **Download**, **Try again**, and **Stop** for downloads) use `--pearl`, and brighten to `--pearl-hover` on hover.
 - With `prefers-reduced-transparency: reduce`, glass becomes opaque `--card`.
 
 This is a deliberate exception to the Apple rule of no gradients and no shadows: it applies to surfaces only. Text and controls stay flat.
@@ -132,7 +132,7 @@ Only four sizes carry hierarchy: 14, 17, 21 and 40. Keep technical terms exactly
 
 | Breakpoint | Change |
 | --- | --- |
-| 640px and below | `h1` 34px, controls keep a 44px height, toolbar wraps |
+| 640px and below | `h1` 34px, controls keep a 44px height, toolbar wraps, model list rows stack |
 | 419px and below | `h1` 28px |
 
 Touch targets are at least 44px. Compact row controls use 32 to 36px.
@@ -143,7 +143,7 @@ Touch targets are at least 44px. Compact row controls use 32 to 36px.
 | --- | --- | --- |
 | `--pill` | 9999px | All buttons, chips, pills, tags |
 | `--r-lg` | 24px | Panels, dialog, drop zone |
-| `--r-md` | 14px | Select, info tips |
+| `--r-md` | 14px | Model list, select, info tips |
 | `--r-sm` | 12px | Message boxes, Missed speech rows |
 
 - Depth: one glass shadow, `--lift`. The dialog sits on a `--scrim` backdrop.
@@ -159,7 +159,7 @@ Touch targets are at least 44px. Compact row controls use 32 to 36px.
 | Outline (default) | Pill, 1px `--accent` border, accent text, 44px high, 22px side padding. Hover (hover-capable devices only) fills with `--accent` and `--on-accent` text |
 | Primary | `--btn-grad` fill, white text. Hover: `filter: brightness(1.2)` |
 | Big | 48px high, for **Start transcribing** |
-| Pearl | `--pearl` fill, brightens on hover, `--faint` border |
+| Pearl | Gray: `--pearl` fill, `--line` border. Hover brightens to `--pearl-hover` with a `--faint` border |
 | Danger (`.danger`) | Remove and delete. Hover fills `--badbg` with `--bad` text |
 | Link button (`a.btn`) | Step 4 downloads; same look, real links |
 | Disabled | 40% opacity |
@@ -170,7 +170,7 @@ Focus: a 2px `--focus` ring on `:focus-visible`.
 
 - **Select**: native `appearance: base-select` popup, opens downward and flips up only when the list does not fit. Styled scrollbar.
 - **Checkbox and radio**: custom drawn, same accent.
-- **Info tip `(i)`**: a round button that opens a native `popover` anchored below it (CSS anchor positioning). Used on Language, Quality, Use, names and terms, Use a different model, Show filter and Check for missed speech.
+- **Info tip `(i)`**: a round button that opens a native `popover` anchored below it (CSS anchor positioning). Used on Language spoken, Speech model, Use, names and terms, Use a different model, Show filter and Check for missed speech.
 - **Details**: custom chevron, centred on the text.
 
 ### Step 1 drop zone
@@ -181,7 +181,32 @@ A glass panel with a waveform that animates on drag-over. The highlight clears o
 
 One row per Recording under the **Recordings** heading. Name field is 37.5% wide (220px column) with high-contrast capsules. Long names are cut with an ellipsis and keep a `title` on hover. The dot takes the Speaker's colour, or `--faint` when the Recording is split.
 
-Each row has a **Who speaks** select: a **One person, the whole file** group, then **Several people: split automatically**. Above 640px, **Who speaks**, **transcribe** and **Remove** take their own line; at 640px and below, the select fills a line. Hints (install command, run again to apply) span the row. During a run, **Who speaks** and **Remove** are disabled for the Recordings in it.
+Each row has a **Who speaks** select: a **One person, the whole file** group, then **Several people: split automatically**. Above 640px, **Who speaks**, **transcribe** and **Remove** take their own line; at 640px and below, the select fills a line. Hints (speaker splitting download, run again to apply) span the row. During a run, **Who speaks** and **Remove** are disabled for the Recordings in it.
+
+### Speech model list
+
+A box in step 2 (1px `--line` border, `--r-md`, `--field` fill) with a header and one row per model, separated by hairlines. **Language spoken** is the last row of the box.
+
+| Column | Width | Content |
+| --- | --- | --- |
+| Model | Rest | Name in bold, note below. A Thai model that is not installed shows its command there |
+| Quality | 88px | One word |
+| Size | 60px | Right-aligned, tabular figures |
+| Delete | 36px | Trash icon in `--faint`; `--bad` on `--badbg` on hover and focus. Shown only for a model with a folder in the data folder, and not for the row in use or during a download |
+| Action | 132px | See the next table |
+
+| State | Action |
+| --- | --- |
+| Not installed | Pearl **Download** with an arrow icon |
+| Waiting | `Waiting` and pearl **Stop** |
+| Downloading | 6px pill progress bar (`--line` track, `--btn-grad` fill), then percent, `Starting`, or `Checking`, and pearl **Stop** |
+| Failed | Pearl **Try again**; the reason shows in `--bad` under the note |
+| Installed | Blue outline **Use** |
+| In use | **In use** in `--accent`, 600, with a drawn check. The row has a 10% `--accent` tint |
+
+At 640px and below, the header is hidden. Each row puts the name and note on the first line, then size, delete (44px), and action (120px). Quality moves into the note as `Quality: …`, and the language select fills the width.
+
+The speaker splitting download under a split Recording uses the same buttons and states, with a 160px progress bar. Next to **Download speaker splitting**, a sentence says that the app cannot verify the sherpa-onnx program.
 
 ### Speakers panel
 
