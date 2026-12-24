@@ -81,6 +81,16 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(json.loads(self.unzipped("json")[1][1])[0]["text"], "other")
         self.p.update_recording(a, name="..")
         self.assertEqual(self.unzipped("txt")[0][0], "recording.txt")
+        self.p.update_recording(a, name="x" * 300)
+        self.assertEqual(self.unzipped("txt")[0][0], "x" * 80 + ".txt")
+        self.p.update_recording(a, name="ก" * 300)
+        self.p.update_recording(b, name="ก" * 300 + "ข")
+        files = [n for n, _ in self.unzipped("json")]
+        self.assertEqual(files, ["ก" * 80 + ".json", "ก" * 80 + " (2).json"])
+        self.assertTrue(all(len(n.encode("utf-8")) <= 255 for n in files))
+        self.p.update_recording(a, name=".. .notes")
+        self.p.update_recording(b, name="y" * 79 + ". tail")
+        self.assertEqual([n for n, _ in self.unzipped("txt")], ["notes.txt", "y" * 79 + ".txt"])
 
     def test_separate_with_lines_in_one_recording_is_one_plain_file(self):
         upload(self.p, "1-a.wav", wav()), upload(self.p, "2-b.wav", wav())

@@ -218,10 +218,11 @@ def speaker_name_from(filename):
 
 
 def file_names(names, ext):
-    """One file name per name that Windows and macOS accept, no two equal without case."""
+    """One file name per name: the characters Windows and macOS refuse become "_", the name is cut
+    to 80 characters, and no two are equal without case."""
     out, taken = [], set()
     for name in names:
-        base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).rstrip(". ") or "recording"
+        base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)[:80].strip(". ") or "recording"
         file, n = f"{base}.{ext}", 2
         while file.casefold() in taken:
             file, n = f"{base} ({n}).{ext}", n + 1
