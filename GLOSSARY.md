@@ -37,7 +37,7 @@ A stretch of a Recording where someone spoke but no Line holds the words: either
 _Avoid_: Gap (that also means real silence between Lines), dropped Line
 
 **Thai model**:
-A Whisper model fine-tuned to transcribe Thai only, offered as an optional alternative to the general Whisper models.
+A Whisper model fine-tuned for Thai, offered as an optional alternative to the general Whisper models.
 _Avoid_: Fine-tuned model, custom model
 
 **Installed** (of a Thai model or speaker splitting):

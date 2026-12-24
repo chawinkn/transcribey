@@ -150,7 +150,7 @@
       h = [];
     if (!gpu && m.slow) h.push("This quality is very slow without a graphics card. ");
     if (m.thai) {
-      h.push("Thai only, so set Language to Thai. ");
+      h.push("Made for Thai, so set Language to Thai. ");
       const cmd = code(`python -m transcribey.convert_model ${v}`);
       if (m.state === "missing") h.push("Not installed yet: run ", cmd, ", then reload this page.");
       if (m.state === "incomplete")

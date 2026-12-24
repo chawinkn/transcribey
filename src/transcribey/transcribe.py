@@ -58,8 +58,14 @@ MODELS = [
     {"name": "large-v3-turbo", "label": "Fast and good (turbo, 1.6 GB)", "slow": True},
     {"name": "large-v3", "label": "Most accurate (large-v3, 3 GB)", "slow": True, "default": "gpu"},
     {
+        "name": "openthai",
+        "label": "Thai, most accurate (OpenThai 2.1, 1.6 GB)",
+        "slow": True,
+        "repo": "iapp/OpenThai2.1-ASR-Offline-20261212",
+    },
+    {
         "name": "typhoon",
-        "label": "Thai, most accurate (Typhoon large-v3, 3 GB)",
+        "label": "Thai (Typhoon large-v3, 3 GB)",
         "slow": True,
         "repo": "typhoon-ai/typhoon-whisper-large-v3",
     },

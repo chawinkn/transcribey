@@ -18,7 +18,7 @@ Transcribey transcribes multi-track, single-speaker, or shared-microphone audio 
 ### Language support
 
 Tuned for **Thai and English**, including mixed speech:
-- Optional Thai models transcribe Thai speech only.
+- Optional Thai models are tuned for Thai speech.
 - Line segmentation respects Thai script (no spaces between words).
 - Characters outside Thai and Latin alphabets are flagged as unsure.
 - Other languages run through **Detect automatically** (untested; non-Latin and non-Thai scripts are marked unsure).
@@ -119,6 +119,7 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 | `medium` | ~1.5 GB | Balanced; slower on CPU |
 | `large-v3-turbo` | ~1.6 GB | Fast, near `large-v3` accuracy |
 | `large-v3` | ~3 GB | Most accurate; default with GPU (~6 GB VRAM) |
+| `openthai` | ~3 GB to install, ~1.6 GB after | Thai, also writes English: [OpenThai 2.1 ASR Offline](https://huggingface.co/iapp/OpenThai2.1-ASR-Offline-20261212); most accurate for Thai. Free for commercial use only if your group earns USD 10 million a year or less ([license](https://huggingface.co/iapp/OpenThai2.1-ASR-Offline-20261212/blob/main/LICENSE)). |
 | `typhoon` | ~6 GB to install, ~3 GB after | Thai only: [Typhoon Whisper Large v3](https://huggingface.co/typhoon-ai/typhoon-whisper-large-v3) |
 | `pathumma` | ~3 GB | Thai only: [Pathumma Whisper Large v3](https://huggingface.co/PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned), noise tuned |
 
@@ -130,7 +131,7 @@ Thai models require a one-time conversion:
 
 ```bash
 pip install ".[convert]"
-python -m transcribey.convert_model typhoon     # or: pathumma
+python -m transcribey.convert_model openthai     # or: typhoon, pathumma
 ```
 
 Models save to `transcribey_work/models/<name>/`. For Docker, mount the folder with `-v "$PWD/transcribey_work/models:/data/work/models:ro"`.
