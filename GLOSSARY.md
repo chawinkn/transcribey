@@ -8,6 +8,10 @@ Turns audio into a reviewed, per-speaker transcript, entirely on the user's mach
 One uploaded audio file and the Lines transcribed from it. By default the whole Recording is one Speaker.
 _Avoid_: Track, file (as the name of the concept)
 
+**Separate conversations**:
+A project setting for Recordings that were not made at the same time. Lines keep the order of their Recordings, and a download has one file per Recording. Without it, all Recordings are one conversation and their Lines mix by time.
+_Avoid_: Separate mode, split (that finds the Speakers inside one Recording)
+
 **Speaker**:
 One person, together with the Lines they say. A Speaker may talk in several Recordings, and a Recording that is Split may hold several Speakers.
 _Avoid_: Person, participant (as the name of the concept), track

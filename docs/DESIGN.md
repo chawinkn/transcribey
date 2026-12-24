@@ -183,6 +183,10 @@ One row per Recording under the **Recordings** heading. Name field is 37.5% wide
 
 Each row has a **Who speaks** select: a **One person, the whole file** group, then **Several people: split automatically**. Above 640px, **Who speaks**, **transcribe** and **Remove** take their own line; at 640px and below, the select fills a line. Hints (speaker splitting download, run again to apply) span the row. During a run, **Who speaks** and **Remove** are disabled for the Recordings in it.
 
+### One or separate conversations
+
+A `fieldset` under the recordings, shown with two or more of them: the legend **These recordings are** and two radio buttons, each with a muted line of explanation. The whole label is clickable. With **Separate conversations**, step 3 puts an `h3` with the recording's name and line count above its lines.
+
 ### Speech model list
 
 A box in step 2 (1px `--line` border, `--r-md`, `--field` fill) with a header and one row per model, separated by hairlines. **Language spoken** is the last row of the box.

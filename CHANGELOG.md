@@ -1,5 +1,17 @@
 # transcribey
 
+## 0.11.0
+
+### Minor Changes
+
+- [#65](https://github.com/chawinkn/transcribey/pull/65) [`1082a12`](https://github.com/chawinkn/transcribey/commit/1082a123eedbbdd94c9d630b917d406546deb9c9) Thanks [@chawinkn](https://github.com/chawinkn)! - Keep several calls or interviews apart in one project. With two or more recordings, step 1 asks whether they are **One conversation**, as before, or **Separate conversations**. Separate conversations list their lines under each recording, and each download is a `.zip` with one file per recording ([#63](https://github.com/chawinkn/transcribey/issues/63)).
+
+## 0.10.1
+
+### Patch Changes
+
+- [#64](https://github.com/chawinkn/transcribey/pull/64) [`8141cb8`](https://github.com/chawinkn/transcribey/commit/8141cb8f4bd456f1ddd065bdbc99ec755cfdbc74) Thanks [@chawinkn](https://github.com/chawinkn)! - The Thai models lose far fewer words in fast speech. They now read the audio in 15-second windows instead of 30, so that the text of each window fits. The time a run takes depends on the recording: with OpenThai 2.1 it was shorter for clearly read speech, and about half longer for one phone call. The general models don't change ([#60](https://github.com/chawinkn/transcribey/issues/60)).
+
 ## 0.10.0
 
 ### Minor Changes

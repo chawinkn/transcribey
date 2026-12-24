@@ -28,6 +28,76 @@ class ProjectTest(unittest.TestCase):
     def said_by(self, rid):
         return self.p.recording(rid)["speaker"]
 
+    def order(self):
+        return [ln["text"] for ln in self.p.state()["lines"]]
+
+    def unzipped(self, kind):
+        body, ctype = self.p.export(kind)
+        self.assertEqual(ctype, "application/zip")
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            self.assertEqual({i.compress_type for i in z.infolist()}, {zipfile.ZIP_DEFLATED})
+            return [(n, z.read(n).decode("utf-8")) for n in z.namelist()]
+
+    def test_separate_order_is_saved_and_reset(self):
+        self.two()
+        self.assertIs(self.p.state()["separate"], False)
+        self.p.set_separate(True)
+        q = Project(self.dir)
+        self.assertIs(q.state()["separate"], True)
+        self.assertEqual([ln["text"] for ln in q.state()["lines"]], ["hello", "world", "other"])
+        self.p.set_separate(False)
+        self.assertEqual(self.order(), ["hello", "other", "world"])
+        self.p.set_separate(True)
+        self.p.reset()
+        self.assertIs(self.p.state()["separate"], False)
+
+    def test_project_file_without_separate(self):
+        self.two()
+        f = self.dir / "project.json"
+        d = json.loads(f.read_text(encoding="utf-8"))
+        del d["separate"]
+        f.write_text(json.dumps(d), encoding="utf-8")
+        self.assertIs(Project(self.dir).state()["separate"], False)
+
+    def test_separate_downloads_one_file_per_recording(self):
+        a, b = self.two()
+        mixed = {k: self.p.export(k) for k in ("txt", "srt", "json")}
+        self.p.set_separate(True)
+        self.p.set_separate(False)
+        self.assertEqual({k: self.p.export(k) for k in mixed}, mixed)
+        self.p.set_separate(True)
+        for rid, name in ((a, "Call"), (b, "call")):
+            self.p.update_recording(rid, name=name)
+        self.assertEqual(
+            self.unzipped("txt"),
+            [
+                ("Call.txt", "[00:00] Call: hello\n[00:05] Call: world\n"),
+                ("call (2).txt", "[00:02] call: other\n"),
+            ],
+        )
+        self.p.update_recording(a, name="a/b: c. ")
+        self.p.update_recording(b, name="ประชุมทีม")
+        self.assertEqual([n for n, _ in self.unzipped("srt")], ["a_b_ c.srt", "ประชุมทีม.srt"])
+        self.assertEqual(json.loads(self.unzipped("json")[1][1])[0]["text"], "other")
+        self.p.update_recording(a, name="..")
+        self.assertEqual(self.unzipped("txt")[0][0], "recording.txt")
+        self.p.update_recording(a, name="x" * 300)
+        self.assertEqual(self.unzipped("txt")[0][0], "x" * 80 + ".txt")
+        self.p.update_recording(a, name="ก" * 300)
+        self.p.update_recording(b, name="ก" * 300 + "ข")
+        files = [n for n, _ in self.unzipped("json")]
+        self.assertEqual(files, ["ก" * 80 + ".json", "ก" * 80 + " (2).json"])
+        self.assertTrue(all(len(n.encode("utf-8")) <= 255 for n in files))
+        self.p.update_recording(a, name=".. .notes")
+        self.p.update_recording(b, name="y" * 79 + ". tail")
+        self.assertEqual([n for n, _ in self.unzipped("txt")], ["notes.txt", "y" * 79 + ".txt"])
+
+    def test_separate_with_lines_in_one_recording_is_one_plain_file(self):
+        upload(self.p, "1-a.wav", wav()), upload(self.p, "2-b.wav", wav())
+        self.p.replace_lines(self.p.state()["recordings"][0]["id"], [seg(0, "hello")])
+        self.p.set_separate(True)
+        self.assertEqual(self.p.export("txt"), ("[00:00] a: hello\n", "text/plain"))
+
     def test_upload_and_dedup(self):
         self.assertEqual(upload(self.p, "1-tester.wav", wav()), ["tester"])
         self.assertEqual(upload(self.p, "2-tester.wav", wav()), ["tester (2)"])
@@ -461,7 +531,9 @@ class ProjectTest(unittest.TestCase):
         self.two()
         (self.dir / "keep.txt").write_text("mine")
         self.p.reset()
-        self.assertEqual(self.p.state(), {"recordings": [], "speakers": [], "lines": []})
+        self.assertEqual(
+            self.p.state(), {"recordings": [], "speakers": [], "lines": [], "separate": False}
+        )
         self.assertTrue((self.dir / "keep.txt").exists())
         self.assertFalse((self.dir / "audio").exists() or (self.dir / "project.json").exists())
 
