@@ -16,7 +16,7 @@ def judged(*lines):
     with tempfile.TemporaryDirectory() as d:
         p = Project(Path(d) / "work")
         upload(p, "1-a.wav", wav())
-        p.replace_lines(p.state()["speakers"][0]["id"], [{"conf": -0.1, **ln} for ln in lines])
+        p.replace_lines(p.state()["recordings"][0]["id"], [{"conf": -0.1, **ln} for ln in lines])
         return p.state()["lines"]
 
 
@@ -274,6 +274,77 @@ class LinesFromSegmentsTest(unittest.TestCase):
             lines_from_segments([{**seg(0, "ดี มาก", conf=-0.5), "end": 0.8, "words": words}])
         )
         self.assertEqual(out[0]["conf"], -0.5)
+
+
+def spoken(words, turns):
+    segment = {**seg(words[0]["start"], "".join(x["text"] for x in words).strip())}
+    segment.update(end=words[-1]["end"], words=words)
+    return [(ln["text"], ln["who"]) for ln in lines_from_segments([segment], turns)]
+
+
+class SpeakerSplitTest(unittest.TestCase):
+    def test_lines_split_where_the_speaker_changes(self):
+        words = [w(" how", 0.0, 0.5), w(" much", 0.5, 1.0), w(" ten", 1.0, 1.5)]
+        turns = [[0.0, 1.0, 0], [1.0, 3.0, 1]]
+        self.assertEqual(spoken(words, turns), [("how much", 0), ("ten", 1)])
+        got = list(
+            lines_from_segments([{**seg(0, "how much ten"), "end": 1.5, "words": words}], turns)
+        )
+        self.assertEqual([(ln["start"], ln["end"]) for ln in got], [(0.0, 1.0), (1.0, 1.5)])
+
+    def test_the_cut_never_splits_a_thai_syllable(self):
+        words = [w("ดี", 0.0, 0.5), w("โ", 0.5, 1.0), w("อ", 1.0, 1.5), w("เค", 1.5, 2.0)]
+        turns = [[0.0, 1.0, 0], [1.0, 2.0, 1]]
+        self.assertEqual(spoken(words, turns), [("ดี", 0), ("โอเค", 1)])
+
+    def test_a_change_inside_the_only_word_is_not_cut(self):
+        words = [w("ก", 0.0, 0.2), w("าร", 0.2, 1.4)]
+        turns = [[0.0, 0.2, 0], [0.2, 2.0, 1]]
+        self.assertEqual(spoken(words, turns), [("การ", 1)])
+
+    def test_a_short_flip_is_ignored_and_a_long_one_is_not(self):
+        words = [w(" a", 0.0, 0.5), w(" b", 0.5, 0.8), w(" c", 0.8, 1.5)]
+        short = [[0.0, 0.5, 0], [0.5, 0.8, 1], [0.8, 2.0, 0]]
+        self.assertEqual(spoken(words, short), [("a b c", 0)])
+        words = [w(" a", 0.0, 0.5), w(" b", 0.5, 1.0), w(" c", 1.0, 1.5)]
+        long = [[0.0, 0.5, 0], [0.5, 1.0, 1], [1.0, 2.0, 0]]
+        self.assertEqual(spoken(words, long), [("a", 0), ("b", 1), ("c", 0)])
+
+    def test_a_word_with_no_turn_follows_the_previous_word_or_the_nearest_turn(self):
+        words = [w(" a", 0.0, 0.2), w(" b", 1.0, 1.2), w(" c", 1.3, 1.5)]
+        self.assertEqual(spoken(words, [[1.0, 1.2, 3], [9.0, 10.0, 4]]), [("a", 3), ("b c", 3)])
+
+    def test_a_word_is_judged_by_how_it_ends(self):
+        words = [w(" yes", 0.2, 1.0), w(" ค", 1.2, 2.15)]
+        turns = [[0.0, 2.0, 0], [2.0, 3.0, 1]]
+        self.assertEqual(spoken(words, turns), [("yes", 0), ("ค", 1)])
+
+    def test_zero_length_words_go_to_the_turn_they_are_in(self):
+        words = [w(" a", 0.0, 1.0), w(" b", 1.0, 1.0), w(" c", 1.5, 1.5), w(" d", 2.0, 2.0)]
+        turns = [[0.0, 1.0, 0], [1.0, 3.0, 1]]
+        self.assertEqual(spoken(words, turns), [("a", 0), ("b c d", 1)])
+
+    def test_a_segment_does_not_inherit_the_speaker_of_the_one_before(self):
+        first = {**seg(0, "one"), "words": [w("one", 0.0, 1.0)]}
+        later = {**seg(30, "two"), "words": [w("two", 30.0, 31.0)]}
+        got = lines_from_segments([first, later], [[0.0, 1.0, 0], [32.0, 40.0, 1]])
+        self.assertEqual([ln["who"] for ln in got], [0, 1])
+
+    def test_segments_without_words_take_the_largest_overlap(self):
+        turns = [[0.0, 0.2, 0], [0.2, 1.0, 1], [5.0, 6.0, 0]]
+        got = lines_from_segments([seg(0, "first one"), seg(5, "second one")], turns)
+        self.assertEqual([ln["who"] for ln in got], [1, 0])
+
+    def test_different_speakers_are_not_joined_unless_a_word_was_cut(self):
+        turns = [[0.0, 1.0, 0], [1.0, 2.0, 1]]
+        got = lines_from_segments([seg(0, "ใช่"), seg(1, "ครับ")], turns)
+        self.assertEqual([(ln["text"], ln["who"]) for ln in got], [("ใช่", 0), ("ครับ", 1)])
+        got = lines_from_segments([seg(0, "โ"), seg(1, "อเค")], turns)
+        self.assertEqual([(ln["text"], ln["who"]) for ln in got], [("โอเค", 0)])
+
+    def test_no_turns_adds_no_speaker(self):
+        self.assertNotIn("who", full_lines(seg(0, "hello"))[0])
+        self.assertNotIn("who", list(lines_from_segments([seg(0, "hello")], []))[0])
 
 
 if __name__ == "__main__":

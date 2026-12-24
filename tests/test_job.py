@@ -2,10 +2,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import FakeEngine, IsolatedEngine, pw, seg, texts, upload, w, wav
 
-from transcribey import convert_model
+from transcribey import convert_model, diarize
 from transcribey.project import Project
 from transcribey.transcribe import (
     CLIP_PAD,
@@ -20,13 +21,13 @@ class JobTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.p = Project(Path(self.tmp.name))
         upload(self.p, "1-a.wav", wav())
-        self.sid = self.p.state()["speakers"][0]["id"]
+        self.sid = self.p.state()["recordings"][0]["id"]
         self.p.replace_lines(self.sid, [seg(0, "old")])
 
     def run_job(self, engine_cls, **opts):
         job = Job(self.p, engine_cls)
         FakeEngine.job = job
-        self.assertEqual(job.start({"speakers": [self.sid], "model": "m", **opts}), {"ok": True})
+        self.assertEqual(job.start({"recordings": [self.sid], "model": "m", **opts}), {"ok": True})
         job._thread.join(10)
         return job
 
@@ -37,7 +38,7 @@ class JobTest(unittest.TestCase):
         self.assertEqual(st["recent"], ["a [00:00] hello", "a [00:03] world"])
         self.assertNotIn("t0", st)
         self.assertEqual([t for _, t in texts(self.p)], ["hello", "world"])
-        self.assertEqual(self.p.speaker(self.sid)["duration"], 4.0)
+        self.assertEqual(self.p.recording(self.sid)["duration"], 4.0)
 
     def test_status_lists_the_people_and_each_line_span(self):
         st = self.run_job(FakeEngine).status()
@@ -46,8 +47,8 @@ class JobTest(unittest.TestCase):
 
     def test_success_stores_the_voice_stretches(self):
         self.run_job(FakeEngine)
-        self.assertEqual(Project(self.p.dir).speaker(self.sid)["speech"], [[0.0, 3.5]])
-        self.assertEqual(self.p.state()["speakers"][0]["missed"], [{"start": 1.0, "end": 3.0}])
+        self.assertEqual(Project(self.p.dir).recording(self.sid)["speech"], [[0.0, 3.5]])
+        self.assertEqual(self.p.state()["recordings"][0]["missed"], [{"start": 1.0, "end": 3.0}])
 
     def test_failed_or_cancelled_run_keeps_previous_voice(self):
         self.run_job(FakeEngine)
@@ -65,7 +66,7 @@ class JobTest(unittest.TestCase):
 
         for engine_cls in (Boom, Cancelling):
             self.run_job(engine_cls)
-            self.assertEqual(self.p.speaker(self.sid)["speech"], [[0.0, 3.5]])
+            self.assertEqual(self.p.recording(self.sid)["speech"], [[0.0, 3.5]])
             self.assertEqual([t for _, t in texts(self.p)], ["hello", "world"])
 
     def test_voice_failure_still_saves_the_lines(self):
@@ -75,13 +76,13 @@ class JobTest(unittest.TestCase):
 
         st = self.run_job(NoVad).status()
         self.assertEqual(st["phase"], "done")
-        self.assertIn("vad broke", st["note"])
+        self.assertIn("Could not check a for missed speech (vad broke)", st["note"])
         self.assertEqual([t for _, t in texts(self.p)], ["hello", "world"])
-        self.assertNotIn("speech", self.p.speaker(self.sid))
+        self.assertNotIn("speech", self.p.recording(self.sid))
 
     def test_voice_goes_through_the_child_process(self):
         self.run_job(IsolatedEngine, device="cpu")
-        self.assertEqual(self.p.speaker(self.sid)["speech"], [[0.0, 1.5]])
+        self.assertEqual(self.p.recording(self.sid)["speech"], [[0.0, 1.5]])
 
     def test_crash_while_finding_voice_ends_the_run_and_keeps_old_lines(self):
         st = self.run_job(IsolatedEngine, model="crash-in-voice", device="cpu").status()
@@ -106,7 +107,7 @@ class JobTest(unittest.TestCase):
         job = Job(self.p, engine_cls)
         FakeEngine.job = job
         self.assertEqual(
-            job.start({"speakers": [self.sid], "start": start, "end": end, "model": "m", **opts}),
+            job.start({"recordings": [self.sid], "start": start, "end": end, "model": "m", **opts}),
             {"ok": True},
         )
         job._thread.join(10)
@@ -154,7 +155,7 @@ class JobTest(unittest.TestCase):
                 if ln["text"] in ("new one", "new two")
             )
         )
-        sp = self.p.speaker(self.sid)
+        sp = self.p.recording(self.sid)
         self.assertEqual(
             (sp["run"], sp["speech"], sp["duration"]), ({"model": "old"}, [[0.0, 25.0]], 30.0)
         )
@@ -163,7 +164,7 @@ class JobTest(unittest.TestCase):
         self.stretch_setup()
 
         def saved():
-            return (Project(self.p.dir).state(), self.p.speaker(self.sid))
+            return (Project(self.p.dir).state(), self.p.recording(self.sid))
 
         class Boom(FakeEngine):
             def transcribe(self, path, language, prompt, clip=None):
@@ -202,17 +203,17 @@ class JobTest(unittest.TestCase):
 
     def test_stretch_needs_exactly_one_person_and_a_real_range(self):
         upload(self.p, "2-b.wav", wav())
-        ids = [s["id"] for s in self.p.state()["speakers"]]
+        ids = [s["id"] for s in self.p.state()["recordings"]]
         job = Job(self.p, FakeEngine)
         for opts in (
-            {"speakers": ids, "start": 1, "end": 2},
-            {"speakers": ["nope"], "start": 1, "end": 2},
-            {"speakers": [], "start": 1, "end": 2},
-            {"speakers": ids[:1], "start": 1},
-            {"speakers": ids[:1], "start": 3, "end": 2},
-            {"speakers": ids[:1], "start": -1, "end": 2},
-            {"speakers": ids[:1], "start": "1", "end": 2},
-            {"speakers": ids[:1], "start": 1, "end": 2, "check": True},
+            {"recordings": ids, "start": 1, "end": 2},
+            {"recordings": ["nope"], "start": 1, "end": 2},
+            {"recordings": [], "start": 1, "end": 2},
+            {"recordings": ids[:1], "start": 1},
+            {"recordings": ids[:1], "start": 3, "end": 2},
+            {"recordings": ids[:1], "start": -1, "end": 2},
+            {"recordings": ids[:1], "start": "1", "end": 2},
+            {"recordings": ids[:1], "start": 1, "end": 2, "check": True},
         ):
             self.assertIn("error", job.start(opts), opts)
         self.assertEqual(job.status(), {})
@@ -221,7 +222,7 @@ class JobTest(unittest.TestCase):
         job = Job(self.p, engine_cls)
         FakeEngine.job = job
         self.assertEqual(
-            job.start({"speakers": ids or [self.sid], "check": True, **opts}), {"ok": True}
+            job.start({"recordings": ids or [self.sid], "check": True, **opts}), {"ok": True}
         )
         job._thread.join(10)
         return job
@@ -246,16 +247,16 @@ class JobTest(unittest.TestCase):
         def strip(state):
             return [
                 {k: v for k, v in s.items() if k not in ("speech", "missed")}
-                for s in state["speakers"]
+                for s in state["recordings"]
             ]
 
         self.assertEqual(strip(after), strip(before))
-        self.assertEqual(after["speakers"][0]["speech"], [[0.0, 3.5]])
-        self.assertEqual(after["speakers"][0]["missed"], [{"start": 1.0, "end": 3.5}])
+        self.assertEqual(after["recordings"][0]["speech"], [[0.0, 3.5]])
+        self.assertEqual(after["recordings"][0]["missed"], [{"start": 1.0, "end": 3.5}])
 
     def test_check_failure_changes_nothing_for_that_person_and_is_reported(self):
         upload(self.p, "2-b.wav", wav())
-        ids = [s["id"] for s in self.p.state()["speakers"]]
+        ids = [s["id"] for s in self.p.state()["recordings"]]
         before = self.p.state()
 
         class OneNoVad(FakeEngine):
@@ -267,14 +268,14 @@ class JobTest(unittest.TestCase):
         st = self.check_job(OneNoVad, ids).status()
         self.assertEqual(st["phase"], "done")
         self.assertIn("vad broke", st["note"])
-        speakers = self.p.state()["speakers"]
+        speakers = self.p.state()["recordings"]
         self.assertNotIn("speech", speakers[0])
         self.assertEqual(speakers[1]["speech"], [[0.0, 3.5]])
         self.assertEqual(self.p.state()["lines"], before["lines"])
 
     def test_check_cancel_stops_between_people(self):
         upload(self.p, "2-b.wav", wav())
-        ids = [s["id"] for s in self.p.state()["speakers"]]
+        ids = [s["id"] for s in self.p.state()["recordings"]]
 
         class Cancelling(FakeEngine):
             def voice(self, path):
@@ -283,7 +284,7 @@ class JobTest(unittest.TestCase):
 
         st = self.check_job(Cancelling, ids).status()
         self.assertEqual(st["phase"], "cancelled")
-        speakers = self.p.state()["speakers"]
+        speakers = self.p.state()["recordings"]
         self.assertEqual(["speech" in s for s in speakers], [True, False])
 
     def test_check_reuses_a_loaded_engine_whatever_model_is_chosen(self):
@@ -296,7 +297,7 @@ class JobTest(unittest.TestCase):
 
         job = Job(self.p, Counting)
         for opts in ({"model": "m"}, {"model": "other", "check": True}, {"model": "m"}):
-            self.assertEqual(job.start({"speakers": [self.sid], **opts}), {"ok": True})
+            self.assertEqual(job.start({"recordings": [self.sid], **opts}), {"ok": True})
             job._thread.join(10)
         self.assertEqual(loaded, ["m"])
 
@@ -304,15 +305,17 @@ class JobTest(unittest.TestCase):
         job = Job(self.p, IsolatedEngine)
         for model, want in (("crash-in-voice", "error"), ("m", "done")):
             self.assertEqual(
-                job.start({"speakers": [self.sid], "check": True, "model": model, "device": "cpu"}),
+                job.start(
+                    {"recordings": [self.sid], "check": True, "model": model, "device": "cpu"}
+                ),
                 {"ok": True},
             )
             job._thread.join(10)
             self.assertEqual(job.status()["phase"], want, job.status().get("error"))
             if want == "error":
                 self.assertIn("stopped unexpectedly", job.status()["error"])
-                self.assertNotIn("speech", self.p.speaker(self.sid))
-        self.assertEqual(self.p.speaker(self.sid)["speech"], [[0.0, 1.5]])
+                self.assertNotIn("speech", self.p.recording(self.sid))
+        self.assertEqual(self.p.recording(self.sid)["speech"], [[0.0, 1.5]])
         self.assertEqual([t for _, t in texts(self.p)], ["old"])
 
     def test_words_reach_the_state(self):
@@ -324,7 +327,7 @@ class JobTest(unittest.TestCase):
 
     def test_success_records_the_run_options(self):
         self.run_job(FakeEngine, language="th", prompt=" สมชาย, Kubernetes ")
-        run = Project(self.p.dir).speaker(self.sid)["run"]
+        run = Project(self.p.dir).recording(self.sid)["run"]
         self.assertEqual(
             {k: run[k] for k in ("model", "language", "vocabulary", "device")},
             {"model": "m", "language": "th", "vocabulary": "สมชาย, Kubernetes", "device": "cpu"},
@@ -333,7 +336,7 @@ class JobTest(unittest.TestCase):
 
     def test_status_reports_audio_already_done_by_earlier_speakers(self):
         upload(self.p, "2-b.wav", wav())
-        ids = [s["id"] for s in self.p.state()["speakers"]]
+        ids = [s["id"] for s in self.p.state()["recordings"]]
         seen = []
 
         class Watching(FakeEngine):
@@ -343,7 +346,7 @@ class JobTest(unittest.TestCase):
 
         job = Job(self.p, Watching)
         FakeEngine.job = job
-        self.assertEqual(job.start({"speakers": ids, "model": "m"}), {"ok": True})
+        self.assertEqual(job.start({"recordings": ids, "model": "m"}), {"ok": True})
         job._thread.join(10)
         self.assertEqual(seen, [0.0, 4.0])
 
@@ -375,7 +378,7 @@ class JobTest(unittest.TestCase):
 
     def test_failed_or_cancelled_run_keeps_previous_record(self):
         self.run_job(FakeEngine, language="th")
-        before = self.p.speaker(self.sid)["run"]
+        before = self.p.recording(self.sid)["run"]
 
         class Boom(FakeEngine):
             def transcribe(self, path, language, prompt, clip=None):
@@ -388,7 +391,7 @@ class JobTest(unittest.TestCase):
 
         for engine_cls in (Boom, Cancelling):
             self.run_job(engine_cls, language="en")
-            self.assertEqual(self.p.speaker(self.sid)["run"], before)
+            self.assertEqual(self.p.recording(self.sid)["run"], before)
 
     def test_failure_keeps_old_lines(self):
         class Boom(FakeEngine):
@@ -403,7 +406,7 @@ class JobTest(unittest.TestCase):
         self.assertEqual(st["phase"], "error")
         self.assertIn("boom", st["error"])
         self.assertEqual([t for _, t in texts(self.p)], ["old"])
-        self.assertNotIn("run", self.p.speaker(self.sid))
+        self.assertNotIn("run", self.p.recording(self.sid))
 
     def test_cancel_keeps_old_lines(self):
         class Cancelling(FakeEngine):
@@ -448,7 +451,7 @@ class JobTest(unittest.TestCase):
         job = Job(self.p, IsolatedEngine)
         for want in ("error", "done"):
             self.assertEqual(
-                job.start({"speakers": [self.sid], "model": "crash-once", "device": "cpu"}),
+                job.start({"recordings": [self.sid], "model": "crash-once", "device": "cpu"}),
                 {"ok": True},
             )
             job._thread.join(10)
@@ -459,7 +462,8 @@ class JobTest(unittest.TestCase):
         job = Job(self.p, IsolatedEngine)
         for cancel in (True, False):
             self.assertEqual(
-                job.start({"speakers": [self.sid], "model": "slow", "device": "cpu"}), {"ok": True}
+                job.start({"recordings": [self.sid], "model": "slow", "device": "cpu"}),
+                {"ok": True},
             )
             while cancel and not job.status().get("recent"):
                 time.sleep(0.02)
@@ -480,21 +484,21 @@ class JobTest(unittest.TestCase):
             available = staticmethod(lambda: False)
 
         self.assertIn(
-            "not installed", Job(self.p, Missing).start({"speakers": [self.sid]})["error"]
+            "not installed", Job(self.p, Missing).start({"recordings": [self.sid]})["error"]
         )
         self.assertEqual(
-            Job(self.p, FakeEngine).start({"speakers": ["nope"]}),
-            {"error": "Choose at least one person"},
+            Job(self.p, FakeEngine).start({"recordings": ["nope"]}),
+            {"error": "Choose at least one recording"},
         )
         self.assertEqual(Job(self.p, FakeEngine).status(), {})
 
     def test_thai_model_must_be_installed(self):
-        err = Job(self.p, FakeEngine).start({"speakers": [self.sid], "model": "typhoon"})["error"]
+        err = Job(self.p, FakeEngine).start({"recordings": [self.sid], "model": "typhoon"})["error"]
         self.assertIn("python -m transcribey.convert_model typhoon", err)
         folder = convert_model.output_dir("typhoon", self.p.dir)
         folder.mkdir(parents=True)
         (folder / "model.bin").write_bytes(b"")
-        err = Job(self.p, FakeEngine).start({"speakers": [self.sid], "model": "typhoon"})["error"]
+        err = Job(self.p, FakeEngine).start({"recordings": [self.sid], "model": "typhoon"})["error"]
         self.assertIn("incomplete", err)
         self.assertIn("preprocessor_config.json", err)
         self.assertIn("python -m transcribey.convert_model typhoon", err)
@@ -508,10 +512,186 @@ class JobTest(unittest.TestCase):
                 super().__init__(model_name, *a)
 
         job = Job(self.p, Recording)
-        self.assertEqual(job.start({"speakers": [self.sid], "model": "typhoon"}), {"ok": True})
+        self.assertEqual(job.start({"recordings": [self.sid], "model": "typhoon"}), {"ok": True})
         job._thread.join(10)
         self.assertEqual(loaded, [str(folder)])
         self.assertEqual(job.status()["model"], "typhoon")
+
+
+class SplitJobTest(unittest.TestCase):
+    TURNS = [[0.0, 1.0, 0], [1.0, 4.0, 1]]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = Project(Path(tmp.name))
+        upload(self.p, "call.wav", wav())
+        self.rid = self.p.state()["recordings"][0]["id"]
+        self.p.replace_lines(self.rid, [seg(0, "old")])
+        self.p.update_recording(self.rid, split=True)
+        self.state = self.patch(diarize, "diarizer_state", return_value="installed")
+        self.turns = self.patch(diarize, "turns", return_value=self.TURNS)
+
+    def patch(self, *args, **kw):
+        patcher = mock.patch.object(*args, **kw)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    class Talking(FakeEngine):
+        segments = [
+            {
+                **seg(0, "question answer"),
+                "end": 2.0,
+                "words": [w(" question", 0.0, 1.0), w(" answer", 1.0, 2.0)],
+            }
+        ]
+
+    def job(self, engine_cls=None, **opts):
+        job = Job(self.p, engine_cls or self.Talking)
+        FakeEngine.job = job
+        got = job.start({"recordings": [self.rid], "model": "m", **opts})
+        if got == {"ok": True}:
+            job._thread.join(10)
+        return job, got
+
+    def said(self):
+        st = self.p.state()
+        names = {s["id"]: s["name"] for s in st["speakers"]}
+        return [(names[ln["spk"]], ln["text"]) for ln in st["lines"]]
+
+    def test_success_splits_into_speakers(self):
+        job, _ = self.job()
+        self.assertEqual(job.status()["phase"], "done", job.status().get("error"))
+        self.assertEqual(self.said(), [("Speaker 1", "question"), ("Speaker 2", "answer")])
+        self.turns.assert_called_once()
+        self.assertEqual(len(self.p.turns(self.rid)), 2)
+
+    def test_the_message_names_the_recording(self):
+        seen = []
+
+        def turns(path, data_dir, cancelled):
+            seen.append(FakeEngine.job.status()["message"])
+            return self.TURNS
+
+        self.turns.side_effect = turns
+        self.job()
+        self.assertEqual(seen, ["Finding who speaks in call…"])
+
+    def test_no_speakers_found_skips_the_recording_and_goes_on(self):
+        upload(self.p, "next.wav", wav())
+        other = self.p.state()["recordings"][1]["id"]
+        self.p.rename_speaker(self.p.recording(other)["speaker"], "Typed")
+        self.turns.return_value = []
+        transcribed = []
+
+        class Watching(self.Talking):
+            def transcribe(self, path, language, prompt, clip=None):
+                transcribed.append(path.stem)
+                return super().transcribe(path, language, prompt, clip)
+
+        before = self.p.recording(self.rid)
+        job = Job(self.p, Watching)
+        job.start({"recordings": [self.rid, other], "model": "m"})
+        job._thread.join(10)
+        st = job.status()
+        self.assertEqual((st["phase"], st["skipped"], st["failed"]), ("done", [self.rid], None))
+        self.assertEqual(transcribed, [other])
+        self.assertEqual(self.p.recording(self.rid), before)
+        self.assertEqual(self.said()[0], ("call", "old"))
+
+    def test_unreadable_tool_output_keeps_typed_names(self):
+        self.job()
+        self.p.rename_speaker(self.p.state()["speakers"][0]["id"], "Alex")
+        before = self.p.state()
+        self.turns.side_effect = lambda *a: diarize.parse_turns("0.0 --> 5.0 SPEAKER_00\n")
+        self.assertEqual(self.job()[0].status()["skipped"], [self.rid])
+        self.assertEqual(self.p.state(), before)
+
+    def test_listen_leaves_out_the_time_spent_finding_who_speaks(self):
+        seen = []
+
+        def turns(path, data_dir, cancelled):
+            time.sleep(0.3)
+            seen.append(FakeEngine.job.status())
+            return self.TURNS
+
+        self.turns.side_effect = turns
+        st = self.job()[0].status()
+        self.assertGreaterEqual(st["elapsed"] - st["listen"], 0.3)
+        self.assertLess(seen[0]["listen"], 0.2)
+
+    def test_only_a_splitting_error_is_marked_as_one(self):
+        class Boom(self.Talking):
+            def transcribe(self, path, language, prompt, clip=None):
+                raise RuntimeError("boom")
+
+        st = self.job(Boom)[0].status()
+        self.assertEqual((st["phase"], st["failed"]), ("error", None))
+        self.turns.side_effect = RuntimeError("tool broke")
+        self.assertEqual(self.job()[0].status()["failed"], "split")
+
+    def test_a_part_of_a_split_recording_never_run_gets_one_speaker(self):
+        self.p.replace_lines(self.rid, [], turns=[])
+        self.assertEqual(self.p.state()["speakers"], [])
+
+        class Twice(FakeEngine):
+            segments = [seg(0, "question"), seg(5, "answer")]
+
+        job = self.job(Twice, start=0, end=10)[0]
+        self.assertEqual(job.status()["phase"], "done", job.status().get("error"))
+        self.assertEqual(self.said(), [("Speaker 1", "question"), ("Speaker 1", "answer")])
+
+    def test_diarizer_failure_is_an_error_and_keeps_the_lines(self):
+        self.turns.side_effect = RuntimeError("tool broke")
+        st = self.job()[0].status()
+        self.assertEqual(st["phase"], "error")
+        self.assertIn("tool broke", st["error"])
+        self.assertEqual(self.said(), [("call", "old")])
+
+    def test_cancel_during_the_diarizer_keeps_the_lines(self):
+        def turns(path, data_dir, cancelled):
+            FakeEngine.job.cancel()
+            self.assertTrue(cancelled())
+
+        self.turns.side_effect = turns
+        self.assertEqual(self.job()[0].status()["phase"], "cancelled")
+        self.assertEqual(self.said(), [("call", "old")])
+
+    def test_the_diarizer_runs_once_when_the_graphics_card_fails(self):
+        class Cuda(self.Talking):
+            def __init__(self, *a):
+                self.device = "cuda"
+
+            def use_cpu(self):
+                self.device = "cpu"
+
+            def transcribe(self, path, language, prompt, clip=None):
+                if self.device == "cuda":
+                    raise RuntimeError("cuda died")
+                return super().transcribe(path, language, prompt, clip)
+
+        self.assertEqual(self.job(Cuda)[0].status()["phase"], "done")
+        self.turns.assert_called_once()
+
+    def test_not_installed_stops_a_full_run_only(self):
+        self.state.return_value = "missing"
+        got = self.job()[1]
+        self.assertIn("call", got["error"])
+        self.assertIn(diarize.install_command(self.p.dir), got["error"])
+        self.state.return_value = "unsupported"
+        self.assertIn("not available", self.job()[1]["error"])
+        self.assertEqual(self.job(check=True)[1], {"ok": True})
+        self.assertEqual(self.job(start=0, end=2)[1], {"ok": True})
+        self.turns.assert_not_called()
+
+    def test_stretch_uses_the_stored_turns(self):
+        self.job()
+        self.p.rename_speaker(self.p.state()["speakers"][1]["id"], "Billie")
+        self.turns.reset_mock()
+        job, _ = self.job(start=0, end=3)
+        self.assertEqual(job.status()["phase"], "done", job.status().get("error"))
+        self.turns.assert_not_called()
+        self.assertEqual(self.said(), [("Speaker 1", "question"), ("Billie", "answer")])
 
 
 if __name__ == "__main__":

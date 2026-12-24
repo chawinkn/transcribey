@@ -2,6 +2,7 @@ import math
 import multiprocessing
 import os
 import re
+import signal
 import threading
 import time
 import traceback
@@ -9,7 +10,7 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import project
+from . import diarize, project
 
 
 def add_nvidia_dll_dirs():
@@ -194,14 +195,57 @@ def _spans(words):
     return [part for span in spans for part in _cap(words, *span)]
 
 
-def _line(start, end, text, conf, words):
-    return {
+# A change of speaker shorter than this between words of one speaker is noise.
+FLIP_MIN = 0.4
+# The model starts the first word after a pause too early, while the other person still speaks.
+WORD_TAIL = 0.2
+
+
+def _word_speakers(words, turns):
+    out, previous = [], None
+    for w in words:
+        tail = max(w["start"], w["end"] - WORD_TAIL)
+        previous = project.speaker_for(tail, w["end"], turns, previous)
+        out.append(previous)
+    lo = 0
+    for i in range(1, len(out)):
+        if out[i] != out[i - 1]:
+            if lo and out[i] == out[lo - 1] and words[i - 1]["end"] - words[lo]["start"] < FLIP_MIN:
+                out[lo:i] = [out[i]] * (i - lo)
+            lo = i
+    return out
+
+
+def _speaker_groups(words, who):
+    """(first, past-last, who) per run of one speaker, each cut snapped as at a pause so a Thai
+    word stays whole."""
+    cuts = [(0, who[0])]
+    for i in range(1, len(words)):
+        lo, label = cuts[-1]
+        if who[i] == who[i - 1] or who[i] == label:
+            continue
+        c = _cut(words, lo, i, lo)
+        if c > lo:
+            cuts.append((c, who[i]))
+            continue
+        end = next((j for j in range(i, len(words)) if who[j] != who[i]), len(words))
+        if words[end - 1]["end"] - words[i]["start"] > words[i - 1]["end"] - words[lo]["start"]:
+            cuts[-1] = (lo, who[i])
+    ends = [c for c, _ in cuts[1:]] + [len(words)]
+    return [(lo, hi, label) for (lo, label), hi in zip(cuts, ends)]
+
+
+def _line(start, end, text, conf, words, who=None):
+    line = {
         "start": start,
         "end": end,
         "text": text,
         "conf": conf,
         "words": [{"text": w["text"], "prob": w["prob"]} for w in words],
     }
+    if who is not None:
+        line["who"] = who
+    return line
 
 
 def _join_fragments(lines):
@@ -209,7 +253,8 @@ def _join_fragments(lines):
     cannot start a word, or after one ending in a vowel written before its consonant. Also join a
     run of tiny Lines (3 characters or fewer, under LINE_GAP apart) with the Line after it. Some
     models emit a segment per piece, which reads as one character per Line. A joined Line stays
-    within LINE_MAX."""
+    within LINE_MAX. Lines of different speakers join only across a cut inside a word, and keep
+    the earlier one's speaker."""
 
     def tiny(ln):
         return len(re.sub(r"\s+", "", ln["text"])) <= 3
@@ -222,7 +267,11 @@ def _join_fragments(lines):
             and (
                 _THAI_FOLLOWING.match(ln["text"][:1])
                 or _THAI_LEADING.match(parts[-1]["text"][-1:])
-                or (all(tiny(p) for p in parts) and ln["start"] - parts[-1]["end"] < LINE_GAP)
+                or (
+                    ln.get("who") == parts[0].get("who")
+                    and all(tiny(p) for p in parts)
+                    and ln["start"] - parts[-1]["end"] < LINE_GAP
+                )
             )
         ):
             parts.append(ln)
@@ -254,30 +303,43 @@ def _merged(parts):
         text,
         sum(confs) / len(confs) if confs else None,
         [w for p in parts for w in p["words"]],
+        parts[0].get("who"),
     )
 
 
-def lines_from_segments(segments):
+def lines_from_segments(segments, turns=None):
     """Yield Lines from engine segments: drop silence and empty text, split long segments at
-    pauses."""
-    return _join_fragments(_split_segments(segments))
+    pauses. With turns [start, end, who], also split where the speaker changes, and each Line
+    carries "who"."""
+    return _join_fragments(_split_segments(segments, turns))
 
 
-def _split_segments(segments):
+def _split_segments(segments, turns):
     for seg in segments:
         text, conf = seg["text"].strip(), seg.get("conf")
         if not text or ((seg.get("no_speech") or 0) > 0.8 and conf is not None and conf < -1.0):
             continue
         words = seg.get("words") or []
-        spans = _spans(words) if words else []
+        groups, label = [(0, len(words), None)], None
+        if turns and words:
+            who = _word_speakers(words, turns)
+            groups = _speaker_groups(words, who)
+            label = groups[0][2]
+        elif turns:
+            label = project.speaker_for(seg["start"], seg["end"], turns)
+        spans = [
+            (lo + a, lo + b, start, end, speaker)
+            for lo, hi, speaker in (groups if words else [])
+            for a, b, start, end in _spans(words[lo:hi])
+        ]
         if len(spans) < 2:
-            yield _line(seg["start"], seg["end"], text, conf, words)
+            yield _line(seg["start"], seg["end"], text, conf, words, label)
             continue
-        for lo, hi, start, end in spans:
+        for lo, hi, start, end, speaker in spans:
             part = "".join(w["text"] for w in words[lo:hi]).strip()
             if part:
                 logs = [math.log(max(w["prob"], 1e-6)) for w in words[lo:hi]]
-                yield _line(start, end, part, sum(logs) / len(logs), words[lo:hi])
+                yield _line(start, end, part, sum(logs) / len(logs), words[lo:hi], speaker)
 
 
 class WhisperEngine:
@@ -401,6 +463,7 @@ class WhisperEngine:
 def _engine_worker(conn, inner, model_name, prefer_cpu):
     """Child process: own the inner engine and answer transcribe requests, streaming segments
     back."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is the parent's to handle
     add_nvidia_dll_dirs()
     try:
         engine = inner(model_name, prefer_cpu, lambda **kw: conn.send(("status", kw)))
@@ -566,7 +629,7 @@ class RunOptions:
     prompt: str
     check: bool = False  # only find where there is voice, nothing is transcribed
     stretch: "tuple | None" = (
-        None  # (start, end) seconds of one Speaker to transcribe again, nothing else changes
+        None  # (start, end) seconds of one Recording to transcribe again, nothing else changes
     )
 
 
@@ -577,6 +640,7 @@ class Job:
         self._st = {}
         self._engine, self._engine_key = None, None
         self._thread = None
+        self._split_seconds, self._split_since = 0.0, None
 
     @property
     def running(self):
@@ -589,12 +653,28 @@ class Job:
     def status(self):
         with self._lock:
             s = dict(self._st)
+            split, since = self._split_seconds, self._split_since
         if s:
-            s["elapsed"] = time.time() - self._t0
+            now = time.time()
+            s["elapsed"] = now - self._t0
+            s["listen"] = max(0.0, s["elapsed"] - split - (now - since if since else 0.0))
         return s
 
     def cancel(self):
         self._set(cancel=True)
+
+    def wait(self, timeout):
+        """Let a run end, up to timeout seconds."""
+        if self._thread:
+            self._thread.join(timeout)
+
+    def unless_running(self, rid, change):
+        """Call change, unless the Recording is in the current run; False when it is."""
+        with self._lock:
+            if self.running and rid in self._st["ids"]:
+                return False
+            change()
+        return True
 
     def _set(self, **kw):
         with self._lock:
@@ -612,9 +692,9 @@ class Job:
                 return {"error": "Already running"}
             if not self.engine_cls.available():
                 return {"error": "faster-whisper is not installed. Run: pip install faster-whisper"}
-            ids = [i for i in opts.get("speakers", []) if self.project.speaker(i)]
+            ids = [i for i in opts.get("recordings", []) if self.project.recording(i)]
             if not ids:
-                return {"error": "Choose at least one person"}
+                return {"error": "Choose at least one recording"}
             stretch = None
             if "start" in opts or "end" in opts:
                 t = (opts.get("start"), opts.get("end"))
@@ -625,10 +705,14 @@ class Job:
                     or not 0 <= t[0] < t[1]
                 ):
                     return {
-                        "error": "A part can only be transcribed again for one person, "
+                        "error": "A part can only be transcribed again for one recording, "
                         "with a start and an end"
                     }
                 stretch = (float(t[0]), float(t[1]))
+            if not opts.get("check") and not stretch:
+                error = self._diarizer_error(ids)
+                if error:
+                    return {"error": error}
             model = source = opts.get("model") or "small"
             if model in THAI_MODELS:
                 state, missing = thai_model_state(self.project.dir, model)
@@ -672,10 +756,29 @@ class Job:
                 count=len(ids),
                 who="",
                 model=model,
+                skipped=[],
+                failed=None,
             )
+            self._split_seconds, self._split_since = 0.0, None
             self._thread = threading.Thread(target=self._run, daemon=True, args=(ids, run))
             self._thread.start()
         return {"ok": True}
+
+    def _diarizer_error(self, ids):
+        """Why a chosen Recording cannot be split, or None."""
+        name = next((r["name"] for r in map(self.project.recording, ids) if r and r["split"]), None)
+        state = diarize.diarizer_state(self.project.dir) if name is not None else "installed"
+        if state == "unsupported":
+            return (
+                f"{name} is set to split speakers, which is not available for this computer. "
+                "Turn splitting off for it."
+            )
+        if state == "missing":
+            return (
+                f"{name} is set to split speakers, which is not installed yet. "
+                f"Run: {diarize.install_command(self.project.dir)}"
+            )
+        return None
 
     def _run(self, ids, run):
         t_start = time.time()
@@ -691,13 +794,14 @@ class Job:
             engine = self._engine
             self._set(device=engine.device)
             self._t0, done = time.time(), 0.0
-            for idx, sid in enumerate(ids):
-                sp = self.project.speaker(sid)
-                if not sp or self._cancelled:
+            for idx, rid in enumerate(ids):
+                rec = self.project.recording(rid)
+                if not rec or self._cancelled:
                     break
+                name = rec["name"]
                 self._set(
                     phase="working",
-                    who=sp["name"],
+                    who=name,
                     index=idx,
                     count=len(ids),
                     pos=0.0,
@@ -706,19 +810,30 @@ class Job:
                     if run.check
                     else run.stretch[1] - run.stretch[0]
                     if run.stretch
-                    else sp.get("duration") or 0.0,
+                    else rec.get("duration") or 0.0,
                     message="",
                 )
                 if run.check:
                     try:
-                        self._check(engine, sid, sp["name"])
+                        self._check(engine, rid, name)
                     except EngineCrashed:
                         self._engine = self._engine_key = None
                         raise
                     continue
+                turns = None
+                if run.stretch:
+                    turns = self.project.turns(rid) or None
+                elif rec["split"]:
+                    turns = self._turns(rid, name)
+                    if turns is None:
+                        break
+                    if not turns:  # keep what is there, names included
+                        with self._lock:
+                            self._st["skipped"] = self._st["skipped"] + [rid]
+                        continue
                 for attempt in (0, 1):
                     try:
-                        done += self._transcribe(engine, sid, sp["name"], run)
+                        done += self._transcribe(engine, rid, name, run, turns)
                         break
                     except Exception as e:
                         if isinstance(e, EngineCrashed):
@@ -750,48 +865,65 @@ class Job:
         finally:
             self._set(running=False)
 
-    def _check(self, engine, sid, name):
-        a = self.project.audio(sid)
+    def _audio(self, rid, name):
+        a = self.project.audio(rid)
         if not a:
             raise RuntimeError(f"the audio file for {name} is missing")
-        speech = self._voice(engine, name, a[0])
-        if speech is not None:
-            self.project.set_speech(sid, speech)
+        return a[0]
 
-    def _transcribe(self, engine, sid, name, run):
-        """One person: collect their lines locally, and only a finished run replaces the old ones.
-        Returns the audio length, so the estimate can count what earlier speakers took."""
-        a = self.project.audio(sid)
-        if not a:
-            raise RuntimeError(f"the audio file for {name} is missing")
-        self._set(message=f"Reading {name}'s audio…")
-        dur, segments = engine.transcribe(a[0], run.language, run.prompt, run.stretch)
+    def _turns(self, rid, name):
+        """Who speaks when in a Recording; None when cancelled."""
+        self._set(message=f"Finding who speaks in {name}…")
+        with self._lock:
+            self._split_since = time.time()
         try:
-            return self._collect(engine, sid, name, run, dur, segments, a[0])
+            path = self._audio(rid, name)
+            return diarize.turns(path, self.project.dir, lambda: self._cancelled)
+        except Exception:
+            self._set(failed="split")
+            raise
+        finally:
+            with self._lock:
+                self._split_seconds += time.time() - self._split_since
+                self._split_since = None
+
+    def _check(self, engine, rid, name):
+        speech = self._voice(engine, name, self._audio(rid, name))
+        if speech is not None:
+            self.project.set_speech(rid, speech)
+
+    def _transcribe(self, engine, rid, name, run, turns):
+        """One Recording: collect its Lines locally, and only a finished run replaces the old ones.
+        Returns the audio length, so the estimate can count what earlier ones took."""
+        path = self._audio(rid, name)
+        self._set(message=f"Reading {name}'s audio…")
+        dur, segments = engine.transcribe(path, run.language, run.prompt, run.stretch)
+        try:
+            return self._collect(engine, rid, name, run, dur, segments, path, turns)
         finally:
             getattr(segments, "close", lambda: None)()
 
-    def _collect(self, engine, sid, name, run, dur, segments, path):
+    def _collect(self, engine, rid, name, run, dur, segments, path, turns):
         t0, dur = (run.stretch[0], run.stretch[1] - run.stretch[0]) if run.stretch else (0.0, dur)
         self._set(dur=dur, message="")
         with self._lock:
-            self._st["spans"][sid] = []
+            self._st["spans"][rid] = []
         detected = "" if run.language else getattr(engine, "language", "")
         if not run.language:
             self._set(detected=detected)
         kept = []
-        for line in lines_from_segments(segments):
+        for line in lines_from_segments(segments, turns):
             if self._cancelled:
-                return dur  # keep their previous lines
+                return dur  # keep the previous Lines
             self._set(pos=min(max(float(line["end"]) - t0, 0.0), dur))
             kept.append(line)
             with self._lock:
-                self._st["spans"][sid].append([line["start"], line["end"]])
+                self._st["spans"][rid].append([line["start"], line["end"]])
                 self._st["recent"] = (
                     self._st["recent"] + [f"{name} [{project.hms(line['start'])}] {line['text']}"]
                 )[-4:]
         if run.stretch and not self._cancelled:
-            self.project.replace_stretch(sid, *run.stretch, kept)
+            self.project.replace_stretch(rid, *run.stretch, kept)
             return dur
         speech = self._voice(engine, name, path) if not self._cancelled else None
         if not self._cancelled:
@@ -804,19 +936,19 @@ class Job:
             }
             if not run.language:
                 record["detected"] = detected
-            self.project.replace_lines(sid, kept, dur, record, speech)
+            self.project.replace_lines(rid, kept, dur, record, speech, turns)
         return dur
 
     def _voice(self, engine, name, path):
         """Where there is voice; None when it could not be found, which must not lose a finished
         transcription."""
-        self._set(message=f"Finding where {name} speaks…")
+        self._set(message=f"Checking {name} for missed speech…")
         try:
             return engine.voice(path)
         except EngineCrashed:
             raise
         except Exception as e:
             self._set(
-                note=f"Could not find where {name} speaks ({str(e)[:160]}), "
-                "so Missed speech is not shown for them."
+                note=f"Could not check {name} for missed speech ({str(e)[:160]}), "
+                "so none is shown for it."
             )

@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import signal
 import sys
 import threading
 import webbrowser
@@ -10,7 +11,31 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 from . import server, transcribe
-from .project import Project
+from .project import Project, remove_split_audio
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
+def serve(httpd, job):
+    """Serve until Ctrl+C, SIGTERM or SIGHUP, then stop a running job so it cleans up after
+    itself."""
+    stops = [signal.SIGTERM]
+    # an ignored SIGHUP is nohup's doing and stays ignored
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        stops.append(signal.SIGHUP)
+    try:
+        for number in stops:
+            signal.signal(number, _interrupt)
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        for number in [signal.SIGINT, *stops]:
+            signal.signal(number, signal.SIG_IGN)
+        if job.running:
+            job.cancel()
+            job.wait(5)
+        print("\nBye.")
 
 
 def main():
@@ -30,13 +55,15 @@ def main():
     args = ap.parse_args()
     transcribe.add_nvidia_dll_dirs()
     proj = Project(Path(args.data).resolve())
+    job = transcribe.Job(proj)
     try:
-        httpd = server.make_server(args.host, args.port, proj, transcribe.Job(proj))
+        httpd = server.make_server(args.host, args.port, proj, job)
     except OSError as e:
         sys.exit(
             f"Could not start on port {args.port} ({e}). "
             f"Another copy may be running; try --port {args.port + 1}"
         )
+    remove_split_audio(proj.dir)
     url = f"http://127.0.0.1:{args.port}"
     print(
         f"\nTranscribey is running at {url}\n"
@@ -46,10 +73,7 @@ def main():
         print("NOTE: faster-whisper is not installed yet. Run:  pip install faster-whisper\n")
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\nBye.")
+    serve(httpd, job)
 
 
 if __name__ == "__main__":

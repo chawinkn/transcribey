@@ -358,6 +358,8 @@ select {
 option {
   background: var(--card);
   color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 @supports (appearance: base-select) {
   select,
@@ -1013,6 +1015,7 @@ dialog::backdrop {
   backdrop-filter: blur(6px);
 }
 dialog p {
+  overflow-wrap: anywhere;
   margin: 0 0 24px;
   white-space: pre-line;
 }
@@ -1096,6 +1099,7 @@ dialog p {
   margin: 0;
 }
 code {
+  overflow-wrap: anywhere;
   box-decoration-break: clone;
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 0.88em;
@@ -1298,6 +1302,99 @@ body:has(.playbar:not(.hide)) main {
   dialog {
     background: var(--card);
     backdrop-filter: none;
+  }
+}
+h3 {
+  font: inherit;
+  font-weight: 600;
+  margin: 0;
+}
+.person .who-speaks {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.person .who-speaks select,
+.person.speaker select {
+  min-width: 0;
+  max-width: 280px;
+}
+.person .rowhint {
+  flex-basis: 100%;
+  margin: 0;
+}
+#speakers {
+  margin: 16px 0;
+}
+#speakers p {
+  margin: 0 0 8px;
+}
+.person .recs {
+  flex: 1 1 96px;
+}
+.person.speaker button {
+  margin-left: 0;
+}
+:is(#s1, #s3) select > button {
+  all: unset;
+  flex: 1;
+  min-width: 0;
+}
+:is(#s1, #s3) select > button > * {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.meta .whosel {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  overflow: hidden;
+  padding: 0 24px 0 6px;
+  border-color: transparent;
+  border-radius: var(--r-sm);
+  background-color: transparent;
+  background-position: right 8px center;
+  font-weight: 600;
+}
+.meta .whosel:hover {
+  border-color: var(--line);
+}
+@supports (appearance: base-select) {
+  .meta .whosel {
+    gap: 8px;
+    padding: 0 8px 0 6px;
+  }
+  ::picker(select) {
+    max-inline-size: calc(100vw - 32px);
+  }
+}
+/* the controls take their own line, so Remove never wraps alone */
+@media (min-width: 641px) {
+  .person:not(.speaker)::after {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+    margin-top: -8px;
+  }
+  .person:not(.speaker) :is(.who-speaks, .who-speaks ~ *) {
+    order: 2;
+  }
+}
+@media (max-width: 640px) {
+  .person .who-speaks {
+    flex: 1 1 100%;
+  }
+  .person .who-speaks select {
+    flex: 1;
+    max-width: none;
+  }
+  .meta .whosel {
+    min-height: 44px;
   }
 }
 .hide {
