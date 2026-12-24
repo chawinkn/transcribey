@@ -180,20 +180,25 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   previous Lines; earlier Recordings stay saved.
 - CUDA failure mid-job: `engine.use_cpu()`, then redo that Recording once. The engine is reused while
   (model, prefer_cpu) is unchanged and dropped if its process crashed.
-- Decode options are the `DECODE` constant. The Thai models also get `chunk_length=15`, half of
-  Whisper's 30-second window, because the model writes at most 224 tokens per window and 30 seconds
-  of Thai can need more.
+- Decode options are the `DECODE` constant. The Thai models go through faster-whisper's
+  `BatchedInferencePipeline` with `batch_size=1` and `chunk_length=15`; other models use
+  `WhisperModel.transcribe`. Whisper writes at most 224 tokens per window, and 30 seconds of Thai
+  can need more. The Thai models write no time marks, so the plain reader can end a window inside a
+  word. The batched pipeline ends a window at a pause where there is one, and cuts speech without a
+  pause at the 15 s limit. It gets the vocabulary as `hotwords` only, because it also puts
+  `initial_prompt` into every window, which leaves less room for the text. It decodes each window
+  once, without the retries of the plain reader.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 
 **`lines_from_segments(segments, turns=None)`** turns segments into Lines:
 - drops empty text and segments with no_speech > 0.8 and conf < -1.0;
 - splits at word pauses >= 0.6 s (`LINE_GAP`), snapping the cut to a word start or syllable edge,
-  cap 12 s (`LINE_MAX`);
+  cap 15 s (`LINE_MAX`, the length of a Thai window);
 - each Line carries `words` [{text, prob}]; split Lines get confidence from word probabilities;
 - `_join_fragments` then joins a Line cut inside a Thai word (the next starts with a vowel or mark
-  that cannot start a word, or this one ends with a vowel written before its consonant) and a run of
-  tiny Lines (<= 3 chars, < 0.6 s apart) with the Line after it, within the 12 s cap.
+  that cannot start a word, or this one ends with a vowel that needs a consonant after it) and a
+  run of tiny Lines (<= 3 chars, < 0.6 s apart) with the Line after it, within the 15 s cap.
 - with `turns`, each word takes the speaker who overlaps its last `WORD_TAIL` seconds, a change
   shorter than `FLIP_MIN` is ignored, segments are also split where the speaker changes (without
   cutting a Thai word), and each Line carries `who`. Lines of different speakers join only across a
