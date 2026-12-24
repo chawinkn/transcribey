@@ -2,7 +2,7 @@
 
 # Transcribey
 
-**Turn multi-track or single-speaker audio into an accurate, speaker-labelled, reviewable transcript, entirely on your own computer.**
+**Turn multi-track, single-speaker, or shared-microphone audio into an accurate, speaker-labelled, reviewable transcript, entirely on your own computer.**
 
 [Overview](#overview) • [Features](#features) • [Getting started](#getting-started) • [Usage](#usage) • [Choosing a model](#choosing-a-model) • [Development](#development) • [Troubleshooting](#troubleshooting)
 
@@ -10,7 +10,7 @@
 
 ## Overview
 
-Transcribey transcribes multi-track or single-speaker audio using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and merges the output in time order. Each audio file represents one speaker, labelling lines directly without diarization. A browser review screen lets you listen and edit line by line. Supports Craig multi-track Discord `.zip` exports and standalone audio files.
+Transcribey transcribes multi-track, single-speaker, or shared-microphone audio using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and merges the output in time order. By default, each audio file is one speaker. If several people share a file, optional speaker splitting finds who speaks when. A browser review screen lets you listen and edit line by line. Supports Craig multi-track Discord `.zip` exports and standalone audio files.
 
 > [!NOTE]
 > Everything runs locally on your computer. Audio, transcripts, and models never leave your machine. Not affiliated with Craig or OpenAI.
@@ -25,7 +25,8 @@ Tuned for **Thai and English**, including mixed speech:
 
 ## Features
 
-- **Multi-track input**: Craig `.zip` archives or individual audio files (FLAC, WAV, MP3, OGG, Opus, M4A). One track per speaker.
+- **Multi-track input**: Craig `.zip` archives or individual audio files (FLAC, WAV, MP3, OGG, Opus, M4A). One track per speaker by default.
+- **Speaker splitting** (optional): Separates up to eight speakers in one file, on your computer. Name them, merge them, or move a single line to another speaker.
 - **Local transcription**: Whisper models (`small` to `large-v3`) running on NVIDIA GPUs (CUDA 12) with automatic CPU fallback.
 - **Thai and English tuned**: Optimized segmentation and vocabulary hints for mixed speech.
 - **In-browser review**:
@@ -80,7 +81,11 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 
 ## Usage
 
-1. **Add your recording.** Drop in a Craig `.zip` or audio tracks. Each file becomes a speaker you can rename.
+1. **Add your recording.** Drop in a Craig `.zip` or audio tracks. Under **Who speaks**, set each recording:
+   - One person (default): the whole file is one speaker. Pick the same speaker for several recordings, or **A new person** if the recording shares a speaker and needs its own.
+   - **Several people: split automatically**: needs [speaker splitting](#installing-speaker-splitting).
+
+   Lines from all recordings merge by time, so keep unrelated recordings in separate projects: click **Start over** between them.
 
    ![Add your recording](docs/images/add-recording.png)
 
@@ -92,7 +97,10 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
    ![Make the transcript](docs/images/make-transcript.png)
 
 3. **Check and fix.**
+   - Under **Speakers**, click ▶ to play a sample, then name each speaker. A split recording starts with **Speaker 1**, **Speaker 2**, and so on.
+   - If two speakers are the same person, choose **Same person as…**, or type the other speaker's name, and confirm the merge.
    - Open **Transcript lines** once transcription finishes.
+   - To move one line, choose another speaker or **New speaker** on that line.
    - Click ▶ to listen, correct mistakes in place, and tick **reviewed** (or press `Alt+Enter`).
    - Use the **unsure** filter and `Alt+↓` to inspect low-confidence words (underlined) or anomalous lines (repetition, non-Latin/Thai text).
    - Dashed **Missed speech** rows mark detected speech without lines. Click **+ add line here** to create a line, or **transcribe this part again** to re-run that segment.
@@ -127,6 +135,35 @@ python -m transcribey.convert_model typhoon     # or: pathumma
 
 Models save to `transcribey_work/models/<name>/`. For Docker, mount the folder with `-v "$PWD/transcribey_work/models:/data/work/models:ro"`.
 
+### Installing speaker splitting
+
+Speaker splitting is optional and needs a one-time install. It uses [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)'s command-line tool, and runs on the processor.
+
+To install it with Python, run the following command, and then reload the page:
+
+```bash
+python -m transcribey.install_diarizer     # add --data DIR if the app uses another data folder
+```
+
+When a recording is set to split and the install is missing, the page shows the exact command for your data folder.
+
+To install it with Docker, run the following command, and then reload the page:
+
+```bash
+docker run --rm -v transcribey_data:/data transcribey python -m transcribey.install_diarizer --data /data/work
+```
+
+The download is about 140 MB, and the installed files take about 420 MB in `diarizer/` inside the data folder.
+
+> [!WARNING]
+> The tool is a prebuilt program downloaded from the [sherpa-onnx GitHub releases](https://github.com/k2-fsa/sherpa-onnx/releases). It comes from the nightly build, because no stable release includes it yet, so its checksum can't be verified. The model's checksum is verified.
+
+Limits:
+
+- It finds at most eight speakers, and you can't tell it how many there are.
+- When two people talk at the same time, the line goes to one of them.
+- It's tested on Linux only. The installer also picks builds for macOS and Windows, which are untested.
+
 ## Development
 
 ```bash
@@ -144,6 +181,8 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 | `src/transcribey/server.py` | HTTP server, API routes, Range audio streaming |
 | `src/transcribey/static/` | Frontend assets (reloaded on refresh, no build step) |
 | `src/transcribey/convert_model.py` | Model converter for Thai weights |
+| `src/transcribey/diarize.py` | Speaker splitting: runs the sherpa-onnx tool |
+| `src/transcribey/install_diarizer.py` | Speaker splitting installer |
 
 Static files in `static/` reload on browser refresh. Python changes require restarting the server.
 
@@ -157,3 +196,8 @@ Static files in `static/` reload on browser refresh. Python changes require rest
 ## Credits
 
 Self-hosted fonts under SIL Open Font License 1.1: [Inter](https://rsms.me/inter/), [Noto Sans Thai](https://fonts.google.com/noto/specimen/Noto+Sans+Thai), and [JetBrains Mono](https://www.jetbrains.com/lp/mono/). See `src/transcribey/static/FONTS-LICENSE.txt`.
+
+Speaker splitting downloads these at install time:
+
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), under the [Apache License 2.0](https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE).
+- [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization), under the [OpenMDW License Agreement 1.1](https://openmdw.ai/license/1-1/).

@@ -1,12 +1,24 @@
 # Transcribey
 
-Turns multi-track or single-speaker audio into a reviewed, per-speaker transcript, entirely on the user's machine. Each audio file is one Speaker; Craig multi-track recordings are one input.
+Turns audio into a reviewed, per-speaker transcript, entirely on the user's machine. Craig multi-track recordings are one input.
 
 ## Language
 
+**Recording**:
+One uploaded audio file and the Lines transcribed from it. By default the whole Recording is one Speaker.
+_Avoid_: Track, file (as the name of the concept)
+
 **Speaker**:
-One participant in a recording, together with their own audio track and the lines transcribed from it.
-_Avoid_: Person, participant, track (as the name of the concept)
+One person, together with the Lines they say. A Speaker may talk in several Recordings, and a Recording that is Split may hold several Speakers.
+_Avoid_: Person, participant (as the name of the concept), track
+
+**Split** (of a Recording):
+Set to hold several people, so that a transcription run finds who speaks when and gives each voice its own Speaker. The feature is "speaker splitting".
+_Avoid_: Diarization (except in the model's name), separation
+
+**Turn**:
+A stretch of a Split Recording that speaker splitting gives to one Speaker, with its start and end time. Turns can overlap.
+_Avoid_: Segment, cluster (as the name of the concept)
 
 **Line**:
 One short stretch of a Speaker's speech, with its start and end time and its text, that the user listens to and corrects on its own.
@@ -21,13 +33,13 @@ A word in a Line that the model was not confident about, underlined so the user 
 _Avoid_: Weak word, low-probability word
 
 **Missed speech**:
-A stretch of a Speaker's audio where someone spoke but no Line holds the words: either no Line covers it, or a Line covers it with far too little text for its length.
+A stretch of a Recording where someone spoke but no Line holds the words: either no Line covers it, or a Line covers it with far too little text for its length.
 _Avoid_: Gap (that also means real silence between Lines), dropped Line
 
 **Thai model**:
 A Whisper model fine-tuned to transcribe Thai only, offered as an optional alternative to the general Whisper models.
 _Avoid_: Fine-tuned model, custom model
 
-**Installed** (of a Thai model):
-Present on this machine and ready to use; a Thai model that is not installed cannot be chosen for a transcription run.
+**Installed** (of a Thai model or speaker splitting):
+Present on this machine and ready to use. A Thai model that is not installed cannot be chosen for a transcription run, and a full run that includes a Split Recording cannot start until speaker splitting is installed.
 _Avoid_: Downloaded, converted

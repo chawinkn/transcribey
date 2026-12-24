@@ -126,7 +126,7 @@ Only four sizes carry hierarchy: 14, 17, 21 and 40. Keep technical terms exactly
 
 - One centred column: `main` is max **980px**, padded 32px top, 24px sides, 80px bottom.
 - Four step sections stack vertically. A step is `todo` (dimmed), `current` (full) or `done`. Steps 3 and 4 stay hidden until lines exist, then both are current.
-- Step 3 holds one `details#review` ("Transcript lines"), closed by default. The page never opens it. It closes again when a job ends. A **New** badge pulses once when a run finishes and clears on open.
+- Step 3 holds the Speakers panel and, below it, one `details#review` ("Transcript lines"), closed by default. The page never opens it. It closes again when a job ends. A **New** badge pulses once when a run finishes and clears on open.
 - Floating player bar at the bottom while a line is loaded: previous, play or pause, next, stop, speed, loop and auto-next.
 - Spacing runs in 4px steps (4, 8, 12, 16, 24, 32).
 
@@ -179,7 +179,17 @@ A glass panel with a waveform that animates on drag-over. The highlight clears o
 
 ### Person row
 
-Name field is 37.5% wide (220px column) with high-contrast capsules. Long names are cut with an ellipsis and keep a `title` on hover.
+One row per Recording under the **Recordings** heading. Name field is 37.5% wide (220px column) with high-contrast capsules. Long names are cut with an ellipsis and keep a `title` on hover. The dot takes the Speaker's colour, or `--faint` when the Recording is split.
+
+Each row has a **Who speaks** select: a **One person, the whole file** group, then **Several people: split automatically**. Above 640px, **Who speaks**, **transcribe** and **Remove** take their own line; at 640px and below, the select fills a line. Hints (install command, run again to apply) span the row. During a run, **Who speaks** and **Remove** are disabled for the Recordings in it.
+
+### Speakers panel
+
+In step 3, above the lines, shown once there are lines. One row per Speaker who has Lines: colour dot, name field, line count pill, Recording names (cut with an ellipsis), ▶ sample, and a **Same person as…** select when another Speaker has Lines. A merge, from the select or by typing an existing name, asks first. The sample plays the Line closest to 5 seconds and does not auto-advance.
+
+### Line speaker select
+
+The name on each Line is a select (`.whosel`) with every Speaker and **New speaker**. It has no border or fill until hover, cuts long names with an ellipsis, and is 44px high at 640px and below. Missed speech rows show the Recording name as plain text.
 
 ### Status chips
 
@@ -193,7 +203,7 @@ States use these words only: **unsure**, **not reviewed**, **all**, **TH/EN**, *
 
 ### Timeline lanes
 
-A canvas, one lane per person. The current lane is outlined; the others are dimmed. Fed by the job status keys `ids` and `spans`.
+A canvas, one lane per Recording in the run, in its Speaker's colour (`--accent` when split). The current lane is outlined; the others are dimmed. Fed by the job status keys `ids` and `spans`.
 
 ### Dialog
 
