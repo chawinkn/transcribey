@@ -95,22 +95,26 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 
 ## `models.py`, `installs.py`, and `fetch.py`
 
-- `models.MODELS` is the one model catalog (`MODEL_INFO` by name). A general model has a `source`:
-  Hugging Face repo, pinned revision, and size and SHA-256 per file. A Thai model has a `repo` and
-  no `source`, so the page cannot download it.
+- `models.MODELS` is the one model catalog (`MODEL_INFO` by name). Each `source` is a Hugging Face
+  repo, a pinned revision, and size and SHA-256 per file. A Thai model also has a `repo`, its
+  publisher's, and may have `terms`. OpenThai and Pathumma download converted copies. Typhoon's
+  terms don't clearly allow a copy, so it has `convert`: its `source` is the publisher's original.
 - `folder_state(data_dir, name)` looks only at `<data>/models/<name>/`: installed, incomplete or
-  missing. `load_dir()` is the folder a listed model loads from: that one if installed, else, for
-  a general model, the Hugging Face cache snapshot that holds every file (`cached_dir()`; the
-  Docker image ships `large-v3` there). `model_state()` is installed when there is such a folder.
+  missing. A Thai folder needs only `MODEL_FILES`, which every converter writes. `load_dir()` is the
+  folder a listed model loads from: that one if installed, else, for a general model, the Hugging
+  Face cache snapshot that holds every file (`cached_dir()`; the Docker image ships `large-v3`
+  there). `model_state()` is installed when there is such a folder.
 - `model_catalog(data_dir)` is sent to the page in `/api/state` `env.models`, with each model's
-  `state`, `removable` (it has a folder in the data folder) and `downloadable`.
+  `state`, `terms` and `removable` (it has a folder in the data folder).
 - `Installs(data_dir, job)` runs downloads on one worker thread; the rest wait in a queue. A name is
   a model's, or `diarizer`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
-  `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`, `done`,
-  `cancelled` or `error`. `close()` stops everything.
+  `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`,
+  `converting`, `done`, `cancelled` or `error`. `close()` stops everything.
 - A download needs the free space first, writes into a `.part-` folder, and renames it into place
   only when complete. On start, `Installs` removes `.part-` leftovers that nothing has written to
   for an hour (`STALE`), because another copy of the app may share the folder.
+- A model with `convert` is converted inside the same `.part-` folder by a child process
+  (`convert_weights`), so stopping it frees its memory at once.
 - Deletion renames the folder to a `.part-` name first, so a stop halfway never leaves a model that
   looks installed.
 - Locks: `Installs` holds its lock while it calls `job.unless_using(folder, change)`, which takes
@@ -124,8 +128,12 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 **Models**
 - `convert_model.py` is a separate optional module, run as
   `python -m transcribey.convert_model` (needs the `convert` extra: `ctranslate2`,
-  `transformers`, `torch`) that converts the Thai models into `<data>/models/<name>/`
-  (`output_dir()` there uses `models.model_dir()`). It imports `models`; the app never imports it.
+  `transformers`, `torch`) that converts any Hugging Face Whisper model into
+  `<data>/models/<name>/` (`output_dir()` there uses `models.model_dir()`). It imports `models`; the
+  app never imports it.
+- `convert_weights.py` converts a downloaded safetensors model (F32 or F16) to float16 with only
+  `ctranslate2` and `numpy`: it gives CTranslate2's Whisper loader the arrays in place of a
+  `transformers` model.
 
 **`WhisperEngine(model_name, prefer_cpu, on_status)`** is only the Whisper side.
 - Loads CUDA float16, then CUDA int8_float16, then CPU int8; `use_cpu()` reloads on the CPU;

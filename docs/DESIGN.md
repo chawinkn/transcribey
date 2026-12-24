@@ -189,7 +189,7 @@ A box in step 2 (1px `--line` border, `--r-md`, `--field` fill) with a header an
 
 | Column | Width | Content |
 | --- | --- | --- |
-| Model | Rest | Name in bold, note below. A Thai model that is not installed shows its command there |
+| Model | Rest | Name in bold, note below. A model with terms shows them and an underlined **Read the terms** link until it is installed |
 | Quality | 88px | One word |
 | Size | 60px | Right-aligned, tabular figures |
 | Delete | 36px | Trash icon in `--faint`; `--bad` on `--badbg` on hover and focus. Shown only for a model with a folder in the data folder, and not for the row in use or during a download |
@@ -199,7 +199,7 @@ A box in step 2 (1px `--line` border, `--r-md`, `--field` fill) with a header an
 | --- | --- |
 | Not installed | Pearl **Download** with an arrow icon |
 | Waiting | `Waiting` and pearl **Stop** |
-| Downloading | 6px pill progress bar (`--line` track, `--btn-grad` fill), then percent, `Starting`, or `Checking`, and pearl **Stop** |
+| Downloading | 6px pill progress bar (`--line` track, `--btn-grad` fill), then percent, `Starting`, `Checking`, or `Converting`, and pearl **Stop** |
 | Failed | Pearl **Try again**; the reason shows in `--bad` under the note |
 | Installed | Blue outline **Use** |
 | In use | **In use** in `--accent`, 600, with a drawn check. The row has a 10% `--accent` tint |

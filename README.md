@@ -28,7 +28,7 @@ Tuned for **Thai and English**, including mixed speech:
 - **Multi-track input**: Craig `.zip` archives or individual audio files (FLAC, WAV, MP3, OGG, Opus, M4A). One track per speaker by default.
 - **Speaker splitting** (optional): Separates up to eight speakers in one file, on your computer. Name them, merge them, or move a single line to another speaker.
 - **Local transcription**: Whisper models (`small` to `large-v3`) running on NVIDIA GPUs (CUDA 12) with automatic CPU fallback.
-- **Downloads from the page**: Get or delete general models, and install speaker splitting, without a terminal.
+- **Downloads from the page**: Get or delete speech models, and install speaker splitting, without a terminal.
 - **Thai and English tuned**: Optimized segmentation and vocabulary hints for mixed speech.
 - **In-browser review**:
   - Floating player with speed controls, looping, and auto-advance.
@@ -40,7 +40,7 @@ Tuned for **Thai and English**, including mixed speech:
 
 ## Getting started
 
-Run Transcribey via Docker (bundles `large-v3`) or with Python directly. After it starts, you download general models and speaker splitting from the page. Thai models need [a command](#installing-a-thai-model).
+Run Transcribey via Docker (bundles `large-v3`) or with Python directly. After it starts, you download speech models and speaker splitting from the page.
 
 ### Option 1: Docker
 
@@ -127,22 +127,24 @@ The **Speech model** list in step 2 shows each model's quality and size. Your br
 | `medium` | ~1.5 GB | Balanced; slower on CPU |
 | `large-v3-turbo` | ~1.6 GB | Fast, near `large-v3` accuracy |
 | `large-v3` | ~3 GB | Most accurate; default with GPU (~6 GB VRAM) |
-| `openthai` | ~3 GB to install, ~1.6 GB after | Thai, also writes English: [OpenThai 2.1 ASR Offline](https://huggingface.co/iapp/OpenThai2.1-ASR-Offline-20261212); most accurate for Thai. Free for commercial use only if your group earns USD 10 million a year or less ([license](https://huggingface.co/iapp/OpenThai2.1-ASR-Offline-20261212/blob/main/LICENSE)). |
-| `typhoon` | ~6 GB to install, ~3 GB after | Thai only: [Typhoon Whisper Large v3](https://huggingface.co/typhoon-ai/typhoon-whisper-large-v3) |
-| `pathumma` | ~3 GB | Thai only: [Pathumma Whisper Large v3](https://huggingface.co/PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned), noise tuned |
+| `openthai` | ~1.6 GB | Thai, also writes English: [OpenThai 2.1 ASR Offline](https://huggingface.co/iapp/OpenThai2.1-ASR-Offline-20261212); most accurate for Thai. Free for commercial use only if your group earns USD 10 million a year or less ([license](https://huggingface.co/iapp/OpenThai2.1-ASR-Offline-20261212/blob/main/LICENSE)). Downloads from a [converted copy](https://huggingface.co/chawinkn/thai-whisper-turbo-ct2). |
+| `typhoon` | ~6.2 GB, ~3 GB after | Thai only: [Typhoon Whisper Large v3](https://huggingface.co/typhoon-ai/typhoon-whisper-large-v3). By downloading, you accept its [publisher's terms](https://opentyphoon.ai/tac). The app converts it after the download, which needs about 9.5 GB of free disk space and 4 GB of free memory. |
+| `pathumma` | ~3 GB | Thai only: [Pathumma Whisper Large v3](https://huggingface.co/PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned), noise tuned. Downloads from a [converted copy](https://huggingface.co/chawinkn/pathumma-large-v3-noise-ct2). |
 
 Enter custom Hugging Face CTranslate2 repositories or local folders under **Use a different model (advanced)**. A repository downloads when you first run it.
 
-### Installing a Thai model
+### Converting another Whisper model
 
-Thai models require a one-time conversion. The list shows the command for each one:
+To use a Whisper model that isn't in the list and isn't in CTranslate2 format, convert it once:
 
 ```bash
 pip install ".[convert]"
-python -m transcribey.convert_model openthai     # or: typhoon, pathumma
+python -m transcribey.convert_model REPO_ID
 ```
 
-Models save to `transcribey_work/models/<name>/`. For Docker, mount the folder with `-v "$PWD/transcribey_work/models:/data/work/models"`. Models that you download from the page are then saved there too.
+Replace `REPO_ID` with the model's Hugging Face name, such as `openai/whisper-tiny`. The command prints the folder to enter under **Use a different model (advanced)**.
+
+For Docker, convert the model on your computer, then add `-v "$PWD/transcribey_work/models:/data/work/models"` to `docker run`. Models that you download from the page are then saved there too.
 
 ### Installing speaker splitting
 
@@ -193,7 +195,8 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 | `src/transcribey/installs.py` | Downloads started from the page |
 | `src/transcribey/fetch.py` | HTTPS download with resume and checksum |
 | `src/transcribey/static/` | Frontend assets (reloaded on refresh, no build step) |
-| `src/transcribey/convert_model.py` | Model converter for Thai weights |
+| `src/transcribey/convert_weights.py` | Converts a downloaded model for the app |
+| `src/transcribey/convert_model.py` | Command that converts any Whisper model |
 | `src/transcribey/diarize.py` | Speaker splitting: runs the sherpa-onnx tool |
 | `src/transcribey/install_diarizer.py` | Speaker splitting installer |
 
