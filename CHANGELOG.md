@@ -1,5 +1,11 @@
 # transcribey
 
+## 0.12.1
+
+### Patch Changes
+
+- [#69](https://github.com/chawinkn/transcribey/pull/69) [`d31fbc2`](https://github.com/chawinkn/transcribey/commit/d31fbc2bb74c239767193557cc42ddeb01c910ff) Thanks [@chawinkn](https://github.com/chawinkn)! - With the **unsure** or **not reviewed** filter, `Alt+Enter`, `Alt+↓`, and automatic playback go to the next line instead of the first one. The reviewed count no longer ends in "null" when no line is unsure ([#68](https://github.com/chawinkn/transcribey/issues/68)).
+
 ## 0.12.0
 
 ### Minor Changes
