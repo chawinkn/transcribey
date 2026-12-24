@@ -1,3 +1,4 @@
+import functools
 import os
 import sys
 import tempfile
@@ -9,18 +10,22 @@ from unittest import mock
 
 from helpers import IsolatedEngine
 
+from transcribey import models
+from transcribey.models import MODEL_FILES, THAI_MODELS, model_catalog
 from transcribey.transcribe import (
     CLIP_PAD,
-    MODEL_FILES,
-    THAI_MODELS,
     EngineCrashed,
     WhisperEngine,
-    model_catalog,
 )
 
 
 class ModelCatalogTest(unittest.TestCase):
-    def test_lists_every_model_with_thai_model_states(self):
+    def setUp(self):
+        self.cache = mock.patch.object(models, "cached_dir", return_value=None)
+        self.cache.start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_lists_every_model_with_its_state(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "models" / "pathumma").mkdir(parents=True)
             (Path(d) / "models" / "pathumma" / "model.bin").write_bytes(b"")
@@ -28,16 +33,22 @@ class ModelCatalogTest(unittest.TestCase):
             for f in MODEL_FILES:
                 (Path(d) / "models" / "typhoon" / f).write_bytes(b"")
             catalog = {m["name"]: m for m in model_catalog(d)}
-        self.assertEqual(list(catalog)[:4], ["small", "medium", "large-v3-turbo", "large-v3"])
         self.assertEqual(
-            {n: (m["thai"], m.get("state")) for n, m in catalog.items() if m["thai"]},
+            list(catalog),
+            ["openthai", "typhoon", "pathumma", "large-v3", "large-v3-turbo", "medium", "small"],
+        )
+        self.assertEqual(
+            {n: (m["thai"], m["state"], m["removable"]) for n, m in catalog.items() if m["thai"]},
             {
-                "openthai": (True, "missing"),
-                "typhoon": (True, "installed"),
-                "pathumma": (True, "incomplete"),
+                "openthai": (True, "missing", False),
+                "typhoon": (True, "installed", True),
+                "pathumma": (True, "incomplete", True),
             },
         )
-        self.assertNotIn("state", catalog["large-v3"])
+        self.assertEqual(
+            {n for n, m in catalog.items() if m["downloadable"]},
+            {"large-v3", "large-v3-turbo", "medium", "small"},
+        )
         self.assertEqual(
             {n for n, m in catalog.items() if m["slow"]},
             {"medium", "large-v3-turbo", "large-v3", "openthai", "typhoon", "pathumma"},
@@ -46,15 +57,34 @@ class ModelCatalogTest(unittest.TestCase):
             {m["default"]: n for n, m in catalog.items() if m.get("default")},
             {"cpu": "small", "gpu": "large-v3"},
         )
-        self.assertTrue(all(m["label"] for m in catalog.values()))
-        self.assertEqual(sum("Thai, most accurate" in m["label"] for m in catalog.values()), 1)
+        self.assertTrue(
+            all(m["title"] and m["note"] and m["quality"] and m["size"] for m in catalog.values())
+        )
 
     def test_missing_thai_model(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(
-                {m["name"]: m.get("state") for m in model_catalog(d) if m["thai"]},
+                {m["name"]: m["state"] for m in model_catalog(d) if m["thai"]},
                 {"openthai": "missing", "typhoon": "missing", "pathumma": "missing"},
             )
+
+    def test_the_cached_folder_needs_every_file(self):
+        from huggingface_hub import try_to_load_from_cache
+
+        source = {"repo": "someone/model", "files": {"model.bin": (), "config.json": ()}}
+        self.cache.stop()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "models--someone--model"
+            snapshot = repo / "snapshots" / "abc"
+            snapshot.mkdir(parents=True)
+            (repo / "refs").mkdir()
+            (repo / "refs" / "main").write_text("abc")
+            (snapshot / "model.bin").write_bytes(b"")
+            fake = functools.partial(try_to_load_from_cache, cache_dir=tmp)
+            with mock.patch("huggingface_hub.try_to_load_from_cache", fake):
+                self.assertIsNone(models.cached_dir(source))
+                (snapshot / "config.json").write_bytes(b"")
+                self.assertEqual(models.cached_dir(source), snapshot)
 
     def test_openthai_repo(self):
         self.assertEqual(THAI_MODELS["openthai"], "iapp/OpenThai2.1-ASR-Offline-20261212")

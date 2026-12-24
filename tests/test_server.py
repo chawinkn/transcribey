@@ -27,6 +27,7 @@ class ServerTest(unittest.TestCase):
         self.srv = server.make_server("127.0.0.1", 0, p, Job(p, FakeEngine))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.installs.close)
         self.addCleanup(self.srv.shutdown)
 
     def request(self, method, path, headers=None):
@@ -51,6 +52,12 @@ class ServerTest(unittest.TestCase):
             status, ctype, body = self.request("GET", path)
             self.assertEqual((status, ctype), (200, want))
             self.assertTrue(body)
+
+    def test_no_other_page_can_frame_the_app(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        self.addCleanup(c.close)
+        c.request("GET", "/")
+        self.assertEqual(c.getresponse().getheader("X-Frame-Options"), "DENY")
 
     def test_fonts_are_cached_but_pages_are_not(self):
         def cache_control(path):
@@ -119,11 +126,31 @@ class ServerTest(unittest.TestCase):
             job.wait(10)
         self.assertEqual(self.post("/api/recording/remove", {"id": a}), ok)
 
+    def test_install_routes(self):
+        env = self.state()["env"]
+        self.assertEqual(env["diarizer"]["size"], diarize.SIZE)
+        keys = {"name", "title", "note", "quality", "size", "thai", "slow", "state"}
+        for model in env["models"]:
+            self.assertLessEqual(keys | {"removable", "downloadable"}, set(model))
+        self.assertEqual(json.loads(self.request("GET", "/api/installs")[2]), {"items": {}})
+        for path, name, error in (
+            ("/api/install", "nope", "Unknown model"),
+            ("/api/install", "typhoon", "This model cannot be downloaded"),
+            ("/api/install/cancel", None, "Unknown model"),
+            ("/api/install/remove", ["small"], "Unknown model"),
+            ("/api/install/remove", "typhoon", "This model cannot be deleted"),
+        ):
+            self.assertEqual(self.post(path, {"name": name}), (400, {"error": error}))
+        self.assertEqual(self.post("/api/install/cancel", {"name": "small"}), (200, {"ok": True}))
+        folder = self.srv.project.dir / "models" / "typhoon"
+        folder.mkdir(parents=True)
+        self.assertEqual(self.post("/api/install/remove", {"name": "typhoon"}), (200, {"ok": True}))
+        self.assertFalse(folder.exists())
+
     def test_recording_and_speaker_routes(self):
         p = self.srv.project
         upload(p, "a.wav", wav()), upload(p, "b.wav", wav())
         a, b = [r["id"] for r in p.state()["recordings"]]
-        self.assertEqual(self.state()["env"]["diarizer"]["command"], diarize.install_command(p.dir))
         self.assertIn(self.state()["env"]["diarizer"]["state"], ("missing", "unsupported"))
         self.assertEqual(self.request("GET", f"/audio/{a}")[0], 200)
         pa, pb = [s["id"] for s in p.state()["speakers"]]
@@ -171,6 +198,7 @@ class ShutdownTest(unittest.TestCase):
                 __main__.serve(httpd, job)
             job.cancel.assert_called_once_with()
             job.wait.assert_called_once_with(5)
+            httpd.installs.close.assert_called_once_with()
             self.assertIn("Bye.", out.getvalue())
 
     @unittest.skipUnless(hasattr(signal, "SIGHUP"), "needs SIGHUP")

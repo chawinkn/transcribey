@@ -10,7 +10,7 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import diarize, project
+from . import diarize, models, project
 
 
 def add_nvidia_dll_dirs():
@@ -50,74 +50,6 @@ def cuda_count():
         return ctranslate2.get_cuda_device_count()
     except Exception:
         return 0
-
-
-MODELS = [
-    {"name": "small", "label": "Balanced (small, 0.5 GB)", "default": "cpu"},
-    {"name": "medium", "label": "Better (medium, 1.5 GB)", "slow": True},
-    {"name": "large-v3-turbo", "label": "Fast and good (turbo, 1.6 GB)", "slow": True},
-    {"name": "large-v3", "label": "Most accurate (large-v3, 3 GB)", "slow": True, "default": "gpu"},
-    {
-        "name": "openthai",
-        "label": "Thai, most accurate (OpenThai 2.1, 1.6 GB)",
-        "slow": True,
-        "repo": "iapp/OpenThai2.1-ASR-Offline-20261212",
-    },
-    {
-        "name": "typhoon",
-        "label": "Thai (Typhoon large-v3, 3 GB)",
-        "slow": True,
-        "repo": "typhoon-ai/typhoon-whisper-large-v3",
-    },
-    {
-        "name": "pathumma",
-        "label": "Thai, noisy audio (Pathumma noise, 3 GB)",
-        "slow": True,
-        "repo": "PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned",
-    },
-]
-THAI_MODELS = {m["name"]: m["repo"] for m in MODELS if "repo" in m}
-MODEL_FILES = (
-    "model.bin",
-    "config.json",
-    "tokenizer.json",
-    "preprocessor_config.json",
-)  # what faster-whisper reads
-
-
-def model_dir(data_dir, name):
-    return Path(data_dir) / "models" / name
-
-
-def thai_model_state(data_dir, name):
-    """("installed" | "incomplete" | "missing", the files that are missing)."""
-    missing = [f for f in MODEL_FILES if not (model_dir(data_dir, name) / f).exists()]
-    return (
-        "installed"
-        if not missing
-        else "missing"
-        if len(missing) == len(MODEL_FILES)
-        else "incomplete"
-    ), missing
-
-
-def model_catalog(data_dir):
-    """Every model the app offers; a Thai model also has "state": installed, incomplete or
-    missing."""
-    out = []
-    for m in MODELS:
-        entry = {
-            "name": m["name"],
-            "label": m["label"],
-            "thai": "repo" in m,
-            "slow": bool(m.get("slow")),
-        }
-        if m.get("default"):
-            entry["default"] = m["default"]
-        if entry["thai"]:
-            entry["state"] = thai_model_state(data_dir, m["name"])[0]
-        out.append(entry)
-    return out
 
 
 # No hallucination_silence_threshold: on noisy Thai audio it drops most of the real speech.
@@ -381,8 +313,7 @@ class WhisperEngine:
                     message=(
                         "Loading the model on the "
                         f"{'graphics card' if device == 'cuda' else 'processor'}. "
-                        "The first time, it is downloaded (up to a few GB); "
-                        "progress shows in the terminal window."
+                        "If it is not on this computer yet, it is downloaded first."
                     )
                 )
                 self._model = WhisperModel(self.model_name, device=device, compute_type=ctype)
@@ -629,7 +560,7 @@ class _SegmentStream:
 @dataclass(frozen=True)
 class RunOptions:
     model: str  # what the user chose, as shown and saved
-    source: str  # what the engine loads: the same name, or a Thai model's folder
+    source: str  # what the engine loads: a listed model's folder, else the name as typed
     language: "str | None"
     prefer_cpu: bool
     prompt: str
@@ -645,6 +576,7 @@ class Job:
         self._lock = threading.Lock()
         self._st = {}
         self._engine, self._engine_key = None, None
+        self._source = None  # what the latest run loads
         self._thread = None
         self._split_seconds, self._split_since = 0.0, None
 
@@ -679,6 +611,22 @@ class Job:
         with self._lock:
             if self.running and rid in self._st["ids"]:
                 return False
+            change()
+        return True
+
+    def unless_using(self, folder, change):
+        """Call change, unless the current run uses the model in folder; False when it does. An
+        idle engine holding that model is dropped first."""
+
+        def same(source):
+            return source is not None and os.path.realpath(source) == os.path.realpath(folder)
+
+        with self._lock:
+            loaded = self._engine_key[0] if self._engine_key else None
+            if self.running and (same(self._source) or same(loaded)):
+                return False
+            if same(loaded):  # its process ends here, before the files go
+                self._engine = self._engine_key = None
             change()
         return True
 
@@ -720,19 +668,11 @@ class Job:
                 if error:
                     return {"error": error}
             model = source = opts.get("model") or "small"
-            if model in THAI_MODELS:
-                state, missing = thai_model_state(self.project.dir, model)
-                if state == "missing":
-                    return {
-                        "error": f"The {model} model is not installed yet. "
-                        f"Run: python -m transcribey.convert_model {model}"
-                    }
-                if state == "incomplete":
-                    return {
-                        "error": f"The {model} model is incomplete (missing {', '.join(missing)}). "
-                        f"Run again: python -m transcribey.convert_model {model}"
-                    }
-                source = str(model_dir(self.project.dir, model))
+            if model in models.MODEL_INFO:
+                folder = models.load_dir(self.project.dir, model)
+                if not folder:
+                    return {"error": self._model_error(model)}
+                source = str(folder)
             self._t0 = time.time()
             run = RunOptions(
                 model,
@@ -766,9 +706,25 @@ class Job:
                 failed=None,
             )
             self._split_seconds, self._split_since = 0.0, None
+            self._source = source
             self._thread = threading.Thread(target=self._run, daemon=True, args=(ids, run))
             self._thread.start()
         return {"ok": True}
+
+    def _model_error(self, model):
+        info = models.MODEL_INFO[model]
+        if info["source"]:
+            return (
+                f"{info['title']} is not downloaded. "
+                "Choose or download a speech model in step 2 first."
+            )
+        command = f"python -m transcribey.convert_model {model}"
+        state, missing = models.folder_state(self.project.dir, model)
+        if state == "missing":
+            return f"The {model} model is not installed yet. Run: {command}"
+        return (
+            f"The {model} model is incomplete (missing {', '.join(missing)}). Run again: {command}"
+        )
 
     def _diarizer_error(self, ids):
         """Why a chosen Recording cannot be split, or None."""
@@ -780,10 +736,7 @@ class Job:
                 "Turn splitting off for it."
             )
         if state == "missing":
-            return (
-                f"{name} is set to split speakers, which is not installed yet. "
-                f"Run: {diarize.install_command(self.project.dir)}"
-            )
+            return f"{name} is set to split speakers. Download speaker splitting in step 1 first."
         return None
 
     def _run(self, ids, run):

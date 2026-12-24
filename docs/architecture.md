@@ -8,12 +8,14 @@ Visual rules for the page: `docs/DESIGN.md`.
 Dependencies: stdlib only, plus `faster-whisper` (which pulls in `av` and `numpy`). Domain terms:
 `GLOSSARY.md`; user-facing changes: `CHANGELOG.md`.
 
-Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__`, no cycles
-(`install_diarizer` imports only `diarize`). All of it is the
+Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__`, no cycles.
+`models` and `fetch` import no other module of the package. `transcribe` also imports `models`;
+`install_diarizer` imports `diarize` and `fetch`; `installs` imports `diarize`, `fetch`,
+`install_diarizer` and `models`; `server` also imports `installs`, `models` and `diarize`. All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
 `Job(proj)` and `server.make_server(host, port, proj, job)`. Tests are one file per module in
-`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`),
+`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`),
 with the shared helpers and fake engines in `tests/helpers.py`. Dependencies,
 entry point and ruff settings are in `pyproject.toml`.
 
@@ -79,26 +81,51 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - Files in `<data>/diarizer/`: `bin/` (the tool; on Windows also its DLLs), `lib/` (ONNX Runtime,
   other systems) and `model.onnx`. A run adds a temporary `split-*.wav`.
 - `diarizer_state(data_dir)` is `installed`, `missing` or `unsupported` (no build in `PLATFORMS`).
-  `install_command(data_dir)` is the command shown to the user.
+  `SIZE` (about what an install downloads) is sent to the page; `NEED` (about what it takes on
+  disk at its peak) is for the free space check.
 - `turns(audio_path, data_dir, cancelled)` writes a 16 kHz mono WAV with PyAV, runs the tool in
   that folder and returns `[[start, end, cluster]]` parsed from stdout and stderr (turns may
   overlap), or None when cancelled (the process is killed). A nonzero exit raises `RuntimeError`.
 - `install_diarizer.py` is run as `python -m transcribey.install_diarizer [--data DIR]`. It
-  downloads over HTTPS only the nightly tool (no checksum) and the model (`MODEL_SHA256`), copies
-  only the needed archive members, and replaces `<data>/diarizer/` only when complete. It refuses to
-  replace a folder that is neither empty nor an earlier install.
+  downloads through `fetch.download` the nightly tool (no checksum) and the model (`MODEL_SIZE`,
+  `MODEL_SHA256`), copies only the needed archive members, and replaces `<data>/diarizer/` only when
+  complete. It refuses to replace a folder that is neither empty nor an earlier install.
+- `install(data_dir, system, on_progress, cancelled, prefix)` serves both the command and
+  `Installs`.
+
+## `models.py`, `installs.py`, and `fetch.py`
+
+- `models.MODELS` is the one model catalog (`MODEL_INFO` by name). A general model has a `source`:
+  Hugging Face repo, pinned revision, and size and SHA-256 per file. A Thai model has a `repo` and
+  no `source`, so the page cannot download it.
+- `folder_state(data_dir, name)` looks only at `<data>/models/<name>/`: installed, incomplete or
+  missing. `load_dir()` is the folder a listed model loads from: that one if installed, else, for
+  a general model, the Hugging Face cache snapshot that holds every file (`cached_dir()`; the
+  Docker image ships `large-v3` there). `model_state()` is installed when there is such a folder.
+- `model_catalog(data_dir)` is sent to the page in `/api/state` `env.models`, with each model's
+  `state`, `removable` (it has a folder in the data folder) and `downloadable`.
+- `Installs(data_dir, job)` runs downloads on one worker thread; the rest wait in a queue. A name is
+  a model's, or `diarizer`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
+  `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`, `done`,
+  `cancelled` or `error`. `close()` stops everything.
+- A download needs the free space first, writes into a `.part-` folder, and renames it into place
+  only when complete. On start, `Installs` removes `.part-` leftovers that nothing has written to
+  for an hour (`STALE`), because another copy of the app may share the folder.
+- Deletion renames the folder to a `.part-` name first, so a stop halfway never leaves a model that
+  looks installed.
+- Locks: `Installs` holds its lock while it calls `job.unless_using(folder, change)`, which takes
+  the `Job` lock. The order is always `Installs`, then `Job`, never the reverse.
+- `fetch.download(url, dest, sha256, size, on_progress, cancelled)` accepts only HTTPS, redirects
+  included. It resumes a dropped connection, gives up after `RETRIES` attempts that get no further,
+  checks size and checksum, and raises `OSError` or `Cancelled`.
 
 ## `transcribe.py`
 
 **Models**
-- `MODELS` is the one model catalog. `model_catalog(data_dir)` adds `slow`, `default` (cpu/gpu) and
-  each Thai model's state from `thai_model_state()`: Installed only when all `MODEL_FILES` exist,
-  else incomplete or missing. It is sent to the page in `/api/state` `env.models`.
 - `convert_model.py` is a separate optional module, run as
   `python -m transcribey.convert_model` (needs the `convert` extra: `ctranslate2`,
   `transformers`, `torch`) that converts the Thai models into `<data>/models/<name>/`
-  (`output_dir()` there uses `transcribe.model_dir()`). It imports `transcribe`; the app never
-  imports it.
+  (`output_dir()` there uses `models.model_dir()`). It imports `models`; the app never imports it.
 
 **`WhisperEngine(model_name, prefer_cpu, on_status)`** is only the Whisper side.
 - Loads CUDA float16, then CUDA int8_float16, then CPU int8; `use_cpu()` reloads on the CPU;
@@ -118,6 +145,11 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   drains an unfinished run.
 
 **`Job(project, engine_cls=ProcessEngine)`** holds the rules.
+- `start(opts)` loads a listed model from `load_dir()`, never by name, and refuses it when there
+  is none. A custom model in the advanced box goes to faster-whisper as typed, which downloads it
+  if needed.
+- `unless_using(folder, change)` refuses while the current run uses the model in `folder`, and drops
+  an idle engine that holds it before it calls `change`.
 - `start(opts)` validates, then runs a daemon thread (`_thread`). `opts` become
   `RunOptions(model, source, language, prefer_cpu, prompt, check, stretch)`. Modes: full run;
   `check` = voice only; `stretch` = one Recording's `start`/`end` transcribed again. `opts` names
@@ -166,7 +198,12 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
   `name?`, `split?`, `speaker?`), recording/remove (`id`), reset, upload. The JSON POST routes are
   in the `POST` dict. `/api/state` returns `recordings`, `speakers`, `lines` and `env`, where
-  `env.diarizer` is `{state, command}`.
+  `env.diarizer` is `{state, size}`.
+- Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
+  `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
+  answer 400 with the reason. `make_server()` creates `Installs` after it takes the port, so a
+  second copy that cannot start leaves running downloads alone.
+- Every reply carries `X-Frame-Options: DENY`.
 - While a Recording is in a run, `split`, `speaker` and remove on it answer 400 "Stop the
   transcription first"; `reset` does so during any run.
 - `/audio/<rid>` has hand-rolled Range support (browser seeking needs it). `/export.{txt,srt,json}`
@@ -185,6 +222,9 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - The page is four steps; steps 3 and 4 stay hidden until Lines exist. The review area is one
   `details#review` ("Transcript lines"), closed by default and closed again by `tick()` whenever a
   job ends. Dialogs use one `<dialog>` (`ask`, `tell`), not `confirm()` or `alert()`.
+- The chosen speech model is kept in `localStorage` (`transcribey.model`). A finished download does
+  not change the model in use. `app.js` polls `/api/installs` every second while a download is
+  active, and reads it again when the tab becomes visible.
 - `__main__.py`: argparse, builds `Project` and `Job`, starts the server and removes leftover split
   audio. `serve()` handles Ctrl+C, SIGTERM and SIGHUP (unless ignored) by cancelling a running job
-  and waiting up to 5 s; the engine child ignores SIGINT.
+  and waiting up to 5 s, then closes `Installs`; the engine child ignores SIGINT.

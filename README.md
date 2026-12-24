@@ -28,6 +28,7 @@ Tuned for **Thai and English**, including mixed speech:
 - **Multi-track input**: Craig `.zip` archives or individual audio files (FLAC, WAV, MP3, OGG, Opus, M4A). One track per speaker by default.
 - **Speaker splitting** (optional): Separates up to eight speakers in one file, on your computer. Name them, merge them, or move a single line to another speaker.
 - **Local transcription**: Whisper models (`small` to `large-v3`) running on NVIDIA GPUs (CUDA 12) with automatic CPU fallback.
+- **Downloads from the page**: Get or delete general models, and install speaker splitting, without a terminal.
 - **Thai and English tuned**: Optimized segmentation and vocabulary hints for mixed speech.
 - **In-browser review**:
   - Floating player with speed controls, looping, and auto-advance.
@@ -39,7 +40,7 @@ Tuned for **Thai and English**, including mixed speech:
 
 ## Getting started
 
-Run Transcribey via Docker (bundles `large-v3`) or with Python directly.
+Run Transcribey via Docker (bundles `large-v3`) or with Python directly. After it starts, you download general models and speaker splitting from the page. Thai models need [a command](#installing-a-thai-model).
 
 ### Option 1: Docker
 
@@ -90,7 +91,8 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
    ![Add your recording](docs/images/add-recording.png)
 
 2. **Make the transcript.**
-   - Pick the language, quality (model), and device, then click **Start transcribing**.
+   - Under **Speech model**, click **Download** on a model, or **Use** on one that you have. See [Choosing a model](#choosing-a-model).
+   - Pick the language and device, then click **Start transcribing**.
    - Optionally add vocabulary hints to guide spelling for names and technical terms.
    - Progress, estimated remaining time, and recent lines stream live.
 
@@ -113,6 +115,12 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 
 ## Choosing a model
 
+The **Speech model** list in step 2 shows each model's quality and size. Your browser remembers your choice.
+
+- Downloads run one at a time, and you can stop them. The app verifies each file's checksum and saves the model to `models/<name>/` in the data folder.
+- To free disk space, click the trash icon of a model that isn't in use.
+- A general model that's already in your Hugging Face cache counts as installed.
+
 | Model | Download | Notes |
 |---|---|---|
 | `small` | ~0.5 GB | Default for CPU; fast |
@@ -123,38 +131,39 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 | `typhoon` | ~6 GB to install, ~3 GB after | Thai only: [Typhoon Whisper Large v3](https://huggingface.co/typhoon-ai/typhoon-whisper-large-v3) |
 | `pathumma` | ~3 GB | Thai only: [Pathumma Whisper Large v3](https://huggingface.co/PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned), noise tuned |
 
-Enter custom Hugging Face CTranslate2 repositories or local folders under **Use a different model**.
+Enter custom Hugging Face CTranslate2 repositories or local folders under **Use a different model (advanced)**. A repository downloads when you first run it.
 
 ### Installing a Thai model
 
-Thai models require a one-time conversion:
+Thai models require a one-time conversion. The list shows the command for each one:
 
 ```bash
 pip install ".[convert]"
 python -m transcribey.convert_model openthai     # or: typhoon, pathumma
 ```
 
-Models save to `transcribey_work/models/<name>/`. For Docker, mount the folder with `-v "$PWD/transcribey_work/models:/data/work/models:ro"`.
+Models save to `transcribey_work/models/<name>/`. For Docker, mount the folder with `-v "$PWD/transcribey_work/models:/data/work/models"`. Models that you download from the page are then saved there too.
 
 ### Installing speaker splitting
 
 Speaker splitting is optional and needs a one-time install. It uses [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)'s command-line tool, and runs on the processor.
 
-To install it with Python, run the following command, and then reload the page:
+To install it:
+
+1. In step 1, under **Who speaks**, select **Several people: split automatically**.
+2. Click **Download speaker splitting**.
+
+The download is about 180 MB, and the installed files take about 420 MB in `diarizer/` inside the data folder.
+
+If you prefer a command, run one of the following, and then reload the page:
 
 ```bash
-python -m transcribey.install_diarizer     # add --data DIR if the app uses another data folder
-```
+# Python (add --data DIR if the app uses another data folder)
+python -m transcribey.install_diarizer
 
-When a recording is set to split and the install is missing, the page shows the exact command for your data folder.
-
-To install it with Docker, run the following command, and then reload the page:
-
-```bash
+# Docker
 docker run --rm -v transcribey_data:/data transcribey python -m transcribey.install_diarizer --data /data/work
 ```
-
-The download is about 140 MB, and the installed files take about 420 MB in `diarizer/` inside the data folder.
 
 > [!WARNING]
 > The tool is a prebuilt program downloaded from the [sherpa-onnx GitHub releases](https://github.com/k2-fsa/sherpa-onnx/releases). It comes from the nightly build, because no stable release includes it yet, so its checksum can't be verified. The model's checksum is verified.
@@ -180,6 +189,9 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 | `src/transcribey/project.py` | State persistence, review rules, exports |
 | `src/transcribey/transcribe.py` | Engine worker, Whisper loading, background jobs |
 | `src/transcribey/server.py` | HTTP server, API routes, Range audio streaming |
+| `src/transcribey/models.py` | Model catalog and what is installed |
+| `src/transcribey/installs.py` | Downloads started from the page |
+| `src/transcribey/fetch.py` | HTTPS download with resume and checksum |
 | `src/transcribey/static/` | Frontend assets (reloaded on refresh, no build step) |
 | `src/transcribey/convert_model.py` | Model converter for Thai weights |
 | `src/transcribey/diarize.py` | Speaker splitting: runs the sherpa-onnx tool |

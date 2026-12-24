@@ -1,0 +1,208 @@
+"""Downloads started from the page: one at a time, the rest wait in line."""
+
+import queue
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import diarize, fetch, install_diarizer, models
+
+DIARIZER = "diarizer"
+PART = ".part-"
+SPARE = 200_000_000
+STALE = 3600  # seconds without a write before a leftover is nobody's
+ACTIVE = ("waiting", "downloading", "checking")
+
+
+def _discard(path):
+    """Delete a folder or file; a link is removed, never followed."""
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _check_space(folder, total):
+    free = shutil.disk_usage(folder).free
+    if free < total + SPARE:
+        raise OSError(
+            f"not enough free disk space: this needs {(total + SPARE) / 1e9:.1f} GB, "
+            f"and {free / 1e9:.1f} GB is free"
+        )
+
+
+class Installs:
+    def __init__(self, data_dir, job):
+        self.data, self.job = Path(data_dir).resolve(), job
+        self._lock = threading.Lock()
+        self._items = {}
+        self._queue = queue.Queue()
+        self._thread = None
+        self._clean()
+
+    def status(self):
+        with self._lock:
+            return {
+                name: {k: item[k] for k in ("phase", "got", "total", "error")}
+                for name, item in self._items.items()
+            }
+
+    def add(self, name):
+        """Put a download in line; why not, or None."""
+        with self._lock:
+            if name == DIARIZER:
+                state = diarize.diarizer_state(self.data)
+                if state == "unsupported":
+                    return "Speaker splitting is not available for this computer"
+                total = diarize.SIZE
+            else:
+                model = models.MODEL_INFO.get(name)
+                if not model:
+                    return "Unknown model"
+                if not model["source"]:
+                    return "This model cannot be downloaded"
+                state = models.model_state(self.data, name)
+                total = model["size"]
+            if self._in_line(name):
+                return "Already downloading"
+            if state == "installed":
+                return "Already installed"
+            item = dict(phase="waiting", got=0, total=total, error=None, stop=threading.Event())
+            self._items[name] = item
+            self._queue.put((name, item))
+            if not self._thread:
+                self._thread = threading.Thread(target=self._work, daemon=True)
+                self._thread.start()
+
+    def cancel(self, name):
+        """Stop a download or take it out of the line; why not, or None."""
+        if name != DIARIZER and name not in models.MODEL_INFO:
+            return "Unknown model"
+        with self._lock:
+            item = self._items.get(name)
+            if item:
+                item["stop"].set()
+                if item["phase"] == "waiting":
+                    item["phase"] = "cancelled"
+
+    def remove(self, name):
+        """Delete a model from the data folder; why not, or None."""
+        if name not in models.MODEL_INFO:
+            return "Unknown model"
+        with self._lock:
+            if self._in_line(name):
+                return "Stop the download first"
+            if not models.removable(self.data, name):
+                return "This model cannot be deleted"
+            folder = models.model_dir(self.data, name)
+            aside = folder.with_name(f"{PART}removed-{name}")
+            _discard(aside)
+            try:
+                # renamed first, so a stop halfway never leaves half a model that looks installed
+                if not self.job.unless_using(folder, lambda: folder.rename(aside)):
+                    return "Stop the transcription first"
+            except OSError as e:
+                return f"Could not delete the model: {e}"
+            _discard(aside)
+            self._items.pop(name, None)
+
+    def close(self):
+        with self._lock:
+            for item in self._items.values():
+                item["stop"].set()
+                if item["phase"] == "waiting":
+                    item["phase"] = "cancelled"
+        if self._thread:
+            self._queue.put(None)
+            self._thread.join(5)
+
+    def _in_line(self, name):
+        return self._items.get(name, {}).get("phase") in ACTIVE
+
+    def _clean(self):
+        """Remove what a killed download or delete left behind. Another copy of the app may share
+        the folder, so what it still writes to stays."""
+        parts = (self.data / "models").glob(PART + "*")
+        for left in [*parts, *self.data.glob(f"{PART}{DIARIZER}-*")]:
+            try:
+                written = max(p.lstat().st_mtime for p in (left, *left.rglob("*")))
+            except OSError:  # it changes under us: someone is working in it
+                continue
+            if time.time() - written > STALE:
+                _discard(left)
+
+    def _work(self):
+        while True:
+            entry = self._queue.get()
+            if entry is None:
+                return
+            name, item = entry
+            with self._lock:
+                if item["phase"] != "waiting":
+                    continue
+                item["phase"] = "downloading"
+            phase, error = "done", None
+            try:
+                if name == DIARIZER:
+                    self._diarizer(item)
+                else:
+                    self._model(name, item)
+            except fetch.Cancelled:
+                phase = "cancelled"
+            except Exception as e:  # the worker outlives any failed download
+                if item["stop"].is_set():
+                    phase = "cancelled"
+                else:
+                    phase = "error"
+                    error = str(e) if isinstance(e, OSError) else f"{type(e).__name__}: {e}"
+            if error:
+                error = error[:1].upper() + error[1:]  # the page shows it as a sentence
+            with self._lock:
+                item.update(phase=phase, error=error)
+                if phase == "done":
+                    item["got"] = item["total"]
+
+    def _progress(self, item, got, total):
+        with self._lock:
+            item.update(got=got, total=total, phase="checking" if got >= total else "downloading")
+
+    def _diarizer(self, item):
+        self.data.mkdir(parents=True, exist_ok=True)
+        _check_space(self.data, diarize.NEED)
+        install_diarizer.install(
+            self.data,
+            diarize.platform_name(),
+            on_progress=lambda got, total: self._progress(item, got, total),
+            cancelled=item["stop"].is_set,
+            prefix=PART + DIARIZER + "-",
+        )
+
+    def _model(self, name, item):
+        model = models.MODEL_INFO[name]
+        source, total = model["source"], model["size"]
+        final = models.model_dir(self.data, name)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        _check_space(final.parent, total)
+        with tempfile.TemporaryDirectory(dir=final.parent, prefix=PART) as tmp:
+            new = Path(tmp) / "new"
+            new.mkdir()
+            done = 0
+            for file, (size, sha256) in source["files"].items():
+                fetch.download(
+                    f"https://huggingface.co/{source['repo']}/resolve/{source['revision']}/{file}",
+                    new / file,
+                    sha256=sha256,
+                    size=size,
+                    on_progress=lambda got, _, done=done: self._progress(item, done + got, total),
+                    cancelled=item["stop"].is_set,
+                )
+                done += size
+            if item["stop"].is_set():
+                raise fetch.Cancelled()
+            _discard(final)  # only an incomplete folder can be here
+            new.rename(final)

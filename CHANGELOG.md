@@ -1,5 +1,19 @@
 # transcribey
 
+## 0.10.0
+
+### Minor Changes
+
+- [#59](https://github.com/chawinkn/transcribey/pull/59) [`156ee07`](https://github.com/chawinkn/transcribey/commit/156ee075db2c31743886fe815d930c38023792c8) Thanks [@chawinkn](https://github.com/chawinkn)! - Step 2 lists the speech models with quality and size. **Download**, stop, delete, and choose the general models on the page, without a terminal. A download resumes when the connection drops, and its files are checked before the model counts as installed. Your browser remembers the model in use. The Thai models still need `python -m transcribey.convert_model` ([#56](https://github.com/chawinkn/transcribey/issues/56), [#57](https://github.com/chawinkn/transcribey/issues/57)).
+
+- [#59](https://github.com/chawinkn/transcribey/pull/59) [`156ee07`](https://github.com/chawinkn/transcribey/commit/156ee075db2c31743886fe815d930c38023792c8) Thanks [@chawinkn](https://github.com/chawinkn)! - Install speaker splitting with one click in step 1, under a recording set to **Several people: split automatically**. The page says that the app can't verify the sherpa-onnx program that it adds ([#58](https://github.com/chawinkn/transcribey/issues/58)).
+
+- [#59](https://github.com/chawinkn/transcribey/pull/59) [`156ee07`](https://github.com/chawinkn/transcribey/commit/156ee075db2c31743886fe815d930c38023792c8) Thanks [@chawinkn](https://github.com/chawinkn)! - **Breaking:** a run no longer downloads a listed model. It is refused until the model is on the computer, so download it in step 2 first. In `/api/state`, `env.models` entries have `title` and `note` instead of `label`, and `env.diarizer` has `size` instead of `command`. If you mount the models folder in Docker, remove `:ro` to download models from the page ([#55](https://github.com/chawinkn/transcribey/issues/55)).
+
+### Patch Changes
+
+- [#59](https://github.com/chawinkn/transcribey/pull/59) [`89eaf1f`](https://github.com/chawinkn/transcribey/commit/89eaf1fd94b271d41db7a0d95dd0479e57bad11b) Thanks [@chawinkn](https://github.com/chawinkn)! - When you merge two speakers, the dialog says how many lines move ([#51](https://github.com/chawinkn/transcribey/issues/51)).
+
 ## 0.9.0
 
 ### Minor Changes

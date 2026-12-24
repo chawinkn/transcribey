@@ -20,6 +20,25 @@
     busy = false,
     chkNote = "",
     locked = new Set();
+  const svg = (size, path) =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+  const STORE = "transcribey.model",
+    ACTIVE = ["waiting", "downloading", "checking"],
+    TRASH = svg(18, "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"),
+    DOWN = svg(16, "M12 4v11M7 11l5 5 5-5M5 20h14"),
+    UNVERIFIED =
+      "This adds a program from the sherpa-onnx project on GitHub, which the app cannot verify.";
+  let installs = {},
+    instTimer = null,
+    instSeq = 0,
+    stateSeq = 0,
+    envSeq = 0,
+    picked = null;
+  // storage can be blocked; the choice then lasts as long as the page
+  try {
+    picked = localStorage.getItem(STORE);
+  } catch (_) {}
+  const pending = new Set();
   const picks = new Map();
   // Recording id -> its split setting when its Lines were made, while the two differ
   const modeWas = new Map();
@@ -120,7 +139,7 @@
         el(
           "div",
           { class: "box warn" },
-          "No NVIDIA graphics card was found, so the processor does the work. That is much slower: try a short recording first and choose the Balanced quality.",
+          "No NVIDIA graphics card was found, so the processor does the work. That is much slower: try a short recording first and choose Whisper Small.",
           el(
             "details",
             {},
@@ -135,30 +154,326 @@
           ),
         ),
       );
-    const sel = $("#model");
-    if (!sel.options.length) {
-      for (const m of e.models || []) sel.append(el("option", { value: m.name }, m.label));
-      sel.value =
-        (e.models || []).find((m) => m.default === (e.cuda > 0 ? "gpu" : "cpu"))?.name || "";
-      updateModelHint();
+    renderInstalls();
+  }
+
+  // Step 2: speech models and downloads
+  const models = () => S.env.models || [];
+  const customModel = () => $("#custom").value.trim();
+  function chosen() {
+    const have = models()
+        .filter((m) => m.state === "installed")
+        .map((m) => m.name),
+      device = S.env.cuda > 0 ? "gpu" : "cpu",
+      fallback = models().find((m) => m.default === device)?.name;
+    return [picked, fallback].find((name) => have.includes(name)) || have[0] || "";
+  }
+  const runModel = () => customModel() || chosen();
+  function storeChoice(name) {
+    picked = name;
+    try {
+      localStorage.setItem(STORE, name);
+    } catch (_) {}
+  }
+  async function loadState() {
+    const seq = ++stateSeq,
+      state = await api("/api/state");
+    // replies can arrive out of order: an older one must not undo a newer env
+    if (seq > envSeq) {
+      envSeq = seq;
+      S.env = state.env;
+      // the model shown as In use is always the stored one, so a download cannot take its place
+      const use = chosen();
+      if (use && use !== picked) storeChoice(use);
     }
+    return { ...state, env: S.env };
+  }
+  const modelTitle = (name) => models().find((m) => m.name === name)?.title;
+  const bytes = (n) => (n >= 4e8 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+  // what a thing that is not installed offers
+  function stage(name, downloadable) {
+    const phase = installs[name]?.phase;
+    if (ACTIVE.includes(phase)) return phase === "waiting" ? "waiting" : "busy";
+    if (!downloadable) return "none";
+    return phase === "error" ? "error" : "get";
+  }
+  function iconButton(icon, attrs, ...kids) {
+    const b = el("button", { type: "button", ...attrs });
+    b.innerHTML = icon;
+    b.append(...kids);
+    return b;
+  }
+  // data-part tells focusPart() which button takes the focus over
+  function dlControls(name, title, kind, key) {
+    const button = (text, label, action, icon = "") =>
+      iconButton(
+        icon,
+        {
+          class: "pearl",
+          "data-part": "act",
+          "aria-label": label,
+          ...(key && { "data-key": key }),
+          onclick: () => install(name, action),
+        },
+        text,
+      );
+    const stop = () => button("Stop", `Stop downloading ${title}`, "/cancel");
+    if (kind === "waiting") return [el("span", { class: "small muted" }, "Waiting"), stop()];
+    if (kind === "busy")
+      return [
+        el("progress", { max: "100", "aria-label": `Downloading ${title}` }),
+        el("span", { class: "pct small muted" }),
+        stop(),
+      ];
+    if (kind === "error") return [button("Try again", `Try again: download ${title}`, "")];
+    if (name !== "diarizer") return [button("Download", `Download ${title}`, "", DOWN)];
+    const text = `Download ${title} (${bytes(S.env.diarizer.size)})`;
+    return [button(text, text, "", DOWN)];
+  }
+  function showProgress(host, name) {
+    const bar = host.querySelector("progress");
+    if (!bar) return;
+    const { phase, got, total } = installs[name] || {},
+      checking = phase === "checking",
+      pct = !checking && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
+    if (pct === null) bar.removeAttribute("value");
+    else bar.value = pct;
+    host.querySelector(".pct").textContent = checking
+      ? "Checking"
+      : pct === null
+        ? "Starting"
+        : `${pct}%`;
+  }
+  const focusPart = (host, part) =>
+    (
+      host.querySelector(`[data-part="${part}"]`) ||
+      host.querySelector('[data-part="act"]') ||
+      host
+    ).focus({ preventScroll: true });
+  // rebuilds only on a real change, so the once-a-second poll leaves focus alone
+  function repaint(host, sig, paint) {
+    if (host.dataset.sig === sig) return;
+    const at = host.contains(document.activeElement) ? document.activeElement : null;
+    paint();
+    host.dataset.sig = sig;
+    if (at && !at.isConnected) focusPart(host, at.dataset.part);
+  }
+  function buildRows() {
+    const list = $("#modelRows");
+    if (list.children.length) return;
+    for (const m of models())
+      list.append(
+        el(
+          "li",
+          {
+            class: "mrow",
+            tabindex: "-1",
+            "data-name": m.name,
+            "aria-labelledby": `mt-${m.name} ma-${m.name}`,
+          },
+          el(
+            "div",
+            { class: "mname" },
+            el("b", { id: `mt-${m.name}` }, m.title),
+            el(
+              "div",
+              { class: "small muted" },
+              el("span", { class: "mq" }, `Quality: ${m.quality}. `),
+              m.note,
+            ),
+            el("div", { class: "small mmore" }),
+          ),
+          el("span", { class: "mqual small" }, el("span", { class: "sr" }, "Quality: "), m.quality),
+          el(
+            "span",
+            { class: "msize small muted" },
+            el("span", { class: "sr" }, "Size: "),
+            bytes(m.size),
+          ),
+          el("span", { class: "mdel" }),
+          el("div", { class: "mact", id: `ma-${m.name}` }),
+        ),
+      );
+  }
+  function modelNote(m, kind) {
+    if (kind === "error") return [el("span", { class: "mbad" }, installs[m.name].error)];
+    if (kind !== "none") return [];
+    return [
+      el(
+        "span",
+        { class: "muted" },
+        m.state === "incomplete" ? "Incomplete. Run again: " : "To install it, run: ",
+        code(`python -m transcribey.convert_model ${m.name}`),
+        ", then reload this page.",
+      ),
+    ];
+  }
+  async function removeModel(m, row) {
+    const after = m.downloadable
+      ? "You can download it again."
+      : "You can install it again with convert_model.";
+    if (await ask(`Delete ${m.title}? This frees ${bytes(m.size)}. ${after}`, { ok: "Delete" })) {
+      try {
+        await api("/api/install/remove", { name: m.name });
+      } catch (e) {
+        await tell(e.message);
+      }
+      await syncInstalls();
+    }
+    // the delete button may be gone by now
+    if (!row.contains(document.activeElement)) focusPart(row, "act");
+  }
+  function useModel(name, row) {
+    storeChoice(name);
+    $("#custom").value = "";
+    row.focus({ preventScroll: true });
+    renderInstalls();
+  }
+  function rowAction(m, kind, row) {
+    if (kind === "on") return [el("span", { class: "inuse" }, "In use")];
+    if (kind === "none") return [];
+    if (kind !== "have") return dlControls(m.name, m.title, kind);
+    const use = {
+      type: "button",
+      "data-part": "act",
+      "aria-label": `Use ${m.title}`,
+      onclick: () => useModel(m.name, row),
+    };
+    return [el("button", use, "Use")];
+  }
+  function trashButton(m, row) {
+    return iconButton(TRASH, {
+      class: "trash",
+      "data-part": "del",
+      "aria-label": `Delete ${m.title}`,
+      title: `Delete ${m.title}`,
+      onclick: () => removeModel(m, row),
+    });
+  }
+  function renderModels() {
+    buildRows();
+    const use = customModel() ? "" : chosen();
+    for (const m of models()) {
+      const row = document.querySelector(`.mrow[data-name="${CSS.escape(m.name)}"]`),
+        have = m.name === use ? "on" : "have",
+        kind = m.state === "installed" ? have : stage(m.name, m.downloadable),
+        del = m.removable && kind !== "on" && kind !== "waiting" && kind !== "busy",
+        error = kind === "error" ? installs[m.name].error : "";
+      repaint(row, JSON.stringify([kind, del, error, m.state]), () => {
+        row.classList.toggle("on", kind === "on");
+        row.querySelector(".mact").replaceChildren(...rowAction(m, kind, row));
+        row.querySelector(".mdel").replaceChildren(...(del ? [trashButton(m, row)] : []));
+        row.querySelector(".mmore").replaceChildren(...modelNote(m, kind));
+      });
+      showProgress(row, m.name);
+    }
+  }
+  // Step 1: the speaker splitting download under each split Recording
+  function renderSplits() {
+    const d = S.env.diarizer;
+    for (const host of document.querySelectorAll("[data-split]")) {
+      const kind =
+          !d || d.state === "installed"
+            ? ""
+            : d.state === "unsupported"
+              ? "unsupported"
+              : stage("diarizer", true),
+        error = kind === "error" ? installs.diarizer.error : "";
+      if (!kind && host.contains(document.activeElement))
+        document.querySelector(`[data-key="who-${CSS.escape(host.dataset.split)}"]`)?.focus();
+      host.classList.toggle("hide", !kind);
+      repaint(host, JSON.stringify([kind, error]), () => {
+        if (!kind) host.replaceChildren();
+        else if (kind === "unsupported")
+          host.replaceChildren("Splitting into speakers is not available on this computer.");
+        else
+          host.replaceChildren(
+            ...(error ? [el("span", { class: "mbad" }, error)] : []),
+            ...dlControls("diarizer", "speaker splitting", kind, `split-${host.dataset.split}`),
+            ...(kind === "get" || kind === "error" ? [el("span", {}, UNVERIFIED)] : []),
+          );
+      });
+      showProgress(host, "diarizer");
+    }
+  }
+  function renderInstalls() {
+    renderModels();
+    renderSplits();
+    updateModelHint();
+    const none = !runModel(),
+      held = none && document.activeElement === $("#go");
+    $("#go").disabled = none;
+    // a disabled button drops the focus to the page
+    if (held) focusPart($("#modelRows"), "act");
+    $("#goNeed").textContent = none ? "Download a speech model first." : "";
   }
   function updateModelHint() {
-    const v = $("#model").value,
-      gpu = S.env.cuda > 0,
-      m = (S.env.models || []).find((x) => x.name === v) || {},
-      h = [];
-    if (!gpu && m.slow) h.push("This quality is very slow without a graphics card. ");
-    if (m.thai) {
-      h.push("Made for Thai, so set Language to Thai. ");
-      const cmd = code(`python -m transcribey.convert_model ${v}`);
-      if (m.state === "missing") h.push("Not installed yet: run ", cmd, ", then reload this page.");
-      if (m.state === "incomplete")
-        h.push("Incomplete: run ", cmd, " again, then reload this page.");
+    const h = [];
+    if (customModel())
+      h.push(
+        "Using the model under Use a different model (advanced). Empty that box to use this list.",
+      );
+    else {
+      const m = models().find((x) => x.name === chosen()) || {};
+      if (!(S.env.cuda > 0) && m.slow) h.push("This model is very slow without a graphics card. ");
+      if (m.thai) h.push("Made for Thai, so set Language to Thai.");
     }
-    $("#modelHint").replaceChildren(...h);
+    $("#modelHint").textContent = h.join("");
   }
-  $("#model").onchange = updateModelHint;
+  // not refresh(): a download can finish while the user types in a name or a line
+  async function refreshEnv() {
+    if (await loadState().catch(() => null)) renderInstalls();
+  }
+  async function syncInstalls() {
+    await refreshEnv();
+    pollInstalls();
+  }
+  async function install(name, action) {
+    if (pending.has(name)) return;
+    pending.add(name);
+    try {
+      await api(`/api/install${action}`, { name });
+      if (!action) {
+        installs[name] = { phase: "waiting", got: 0, total: 0 };
+        renderInstalls();
+      }
+    } catch (e) {
+      await tell(e.message);
+    }
+    pending.delete(name);
+    await pollInstalls();
+  }
+  async function pollInstalls() {
+    clearTimeout(instTimer);
+    const seq = ++instSeq,
+      reply = await api("/api/installs").catch(() => null);
+    if (seq !== instSeq) return;
+    if (reply?.items) {
+      const changed = Object.entries(reply.items).filter(
+        ([name, item]) => installs[name]?.phase !== item.phase,
+      );
+      if (changed.some(([, item]) => item.phase === "done")) await refreshEnv();
+      if (seq !== instSeq) return;
+      const said = [];
+      for (const [name, item] of changed) {
+        if (!ACTIVE.includes(installs[name]?.phase)) continue;
+        const title = name === "diarizer" ? "Speaker splitting" : modelTitle(name) || name;
+        if (item.phase === "done") said.push(`${title} is installed.`);
+        if (item.phase === "error") said.push(`${title} did not download. ${item.error}`);
+      }
+      installs = reply.items;
+      if (said.length) $("#instLive").textContent = said.join(" ");
+      renderInstalls();
+    }
+    if (Object.values(installs).some((item) => ACTIVE.includes(item.phase)))
+      instTimer = setTimeout(pollInstalls, 1000);
+  }
+  // another tab can start, stop or delete a download
+  document.addEventListener("visibilitychange", () => {
+    // until the first load has worked there is nothing to bring up to date
+    if (document.visibilityState === "visible" && S.env.models) syncInstalls();
+  });
+  $("#custom").oninput = renderInstalls;
 
   $("#pick").onclick = () => $("#file").click();
   $("#file").onchange = (e) => {
@@ -226,7 +541,7 @@
     const name = (c) => ({ th: "Thai", en: "English" })[c] || c,
       lang = r.language === "auto" ? `auto (${name(r.detected) || "?"})` : name(r.language);
     return [
-      r.model.split(/[\\/]/).pop(),
+      modelTitle(r.model) || r.model.split(/[\\/]/).pop(),
       lang,
       new Date(r.at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }),
     ].join(" · ");
@@ -289,17 +604,6 @@
       focusKey(key);
     };
     return el("label", { class: "small who-speaks" }, "Who speaks", sel);
-  }
-  function splitHint(r) {
-    const d = S.env.diarizer;
-    if (!r.split || !d || d.state === "installed") return null;
-    return el(
-      "p",
-      { class: "small muted rowhint" },
-      d.state === "missing"
-        ? ["Needs a one-time install. Run: ", code(d.command), ", then reload this page."]
-        : "Splitting into speakers is not available on this computer.",
-    );
   }
   function lockRows() {
     for (const c of document.querySelectorAll("[data-lock]")) {
@@ -372,7 +676,7 @@
             },
             "Remove",
           ),
-          splitHint(r),
+          r.split ? el("div", { class: "small muted rowhint split", "data-split": r.id }) : null,
           modeWas.has(r.id)
             ? el(
                 "p",
@@ -384,12 +688,14 @@
       );
     }
     lockRows();
+    renderSplits();
   }
 
   // Step 3: Speakers
   async function merge(from, into) {
+    const n = S.lines.filter((l) => l.spk === from.id).length;
     const ok = await ask(
-      `Merge ${from.name} into ${into.name}? All their lines move. This can't be undone.`,
+      `Merge ${from.name} into ${into.name}? ${n} line${n === 1 ? " moves" : "s move"}. This can't be undone.`,
       { ok: "Merge" },
     );
     if (ok) {
@@ -479,7 +785,7 @@
   }
 
   const runOpts = () => ({
-    model: $("#custom").value.trim() || $("#model").value,
+    model: runModel(),
     language: $("#lang").value,
     device: $("#device").value,
     prompt: $("#prompt").value,
@@ -530,6 +836,8 @@
         : "Add a recording first (step 1).";
       return;
     }
+    // as shown at the click: refresh() can find the model gone, and the server then names it
+    const opts = runOpts();
     await refresh();
     const redo = S.recordings.filter((r) => ids.includes(r.id) && r.touched).map((r) => r.name);
     if (
@@ -547,7 +855,7 @@
     $("#goHint").textContent = "";
     $("#jobEnd").textContent = "";
     try {
-      await api("/api/transcribe", { ...runOpts(), recordings: ids });
+      await api("/api/transcribe", { ...opts, recordings: ids });
       poll();
     } catch (e) {
       $("#jobEnd").append(el("div", { class: "box bad" }, e.message));
@@ -555,6 +863,7 @@
   };
   async function again(recId, start, end) {
     if (busy) return;
+    const opts = runOpts();
     await refresh();
     const r = rec(recId),
       mid = (l) => (l.start + l.end) / 2,
@@ -575,10 +884,11 @@
       return;
     $("#jobEnd").textContent = "";
     try {
-      await api("/api/transcribe", { ...runOpts(), recordings: [recId], start, end });
+      await api("/api/transcribe", { ...opts, recordings: [recId], start, end });
       poll();
     } catch (e) {
-      $("#jobEnd").append(el("div", { class: "box bad" }, e.message));
+      // the button is in step 3, far from the message box in step 2
+      await tell(e.message);
     }
   }
   function againBtn(recId, start, end) {
@@ -733,7 +1043,7 @@
               { class: "small" },
               j.failed === "split"
                 ? "Nothing you did is lost. To transcribe it anyway, choose one person under Who speaks, then start again."
-                : 'Nothing you did is lost. Try the Balanced quality, or choose "Processor only", then start again.',
+                : 'Nothing you did is lost. Try a smaller speech model, or choose "Processor only", then start again.',
             ),
             el(
               "details",
@@ -1282,7 +1592,7 @@
   };
   async function refresh() {
     await flush();
-    S = await api("/api/state");
+    S = await loadState();
     for (const r of S.recordings) if (linesIn(r.id) && !picks.has(r.id)) picks.set(r.id, false); // already has a transcript: do not redo by default
     for (const map of [picks, modeWas]) for (const k of map.keys()) if (!rec(k)) map.delete(k);
     const key = focusedKey(),
@@ -1304,6 +1614,7 @@
     );
   refresh()
     .finally(() => document.body.classList.add("ready"))
+    .then(pollInstalls)
     .then(() =>
       api("/api/status").then((j) => {
         if (j?.running) poll();

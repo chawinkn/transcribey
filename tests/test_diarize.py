@@ -1,8 +1,8 @@
+import hashlib
 import http.client
 import io
 import json
 import os
-import shlex
 import signal
 import sys
 import tarfile
@@ -22,36 +22,6 @@ SCRIPT = """#!{python}
 import sys, time, wave
 {body}
 """
-
-
-class CommandTest(unittest.TestCase):
-    def test_the_install_command_names_the_data_folder_quoted(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data = Path(tmp).resolve() / "my work"
-            got = diarize.install_command(data)
-        prefix = "python -m transcribey.install_diarizer --data "
-        self.assertTrue(got.startswith(prefix), got)
-        quoted = got[len(prefix) :]
-        if os.name == "nt":
-            self.assertEqual(quoted, f'"{data}"')
-        else:
-            self.assertEqual(shlex.split(quoted), [str(data)])
-
-
-class WindowsPathTest(unittest.TestCase):
-    def test_quoting_for_a_windows_shell(self):
-        for path, want in (
-            (r"C:\Users\sam\work_1.0-a", r"C:\Users\sam\work_1.0-a"),
-            (r"C:\my work", r'"C:\my work"'),
-            (r"C:\R&D\work", r'"C:\R&D\work"'),
-            (r"C:\(old)\work", r'"C:\(old)\work"'),
-            (r"C:\a$b", "<your data folder>"),
-            ("C:\\a`b", "<your data folder>"),
-            (r"C:\%TEMP%", "<your data folder>"),
-            ('C:\\a"b', "<your data folder>"),
-            ("C:\\a\u201cb", "<your data folder>"),
-        ):
-            self.assertEqual(diarize.windows_quote(path), want, path)
 
 
 class ParseTest(unittest.TestCase):
@@ -196,13 +166,15 @@ class InstallTest(unittest.TestCase):
         )
 
     def install(self, sha=None):
-        def download(url, dest):
-            source = self.tool if "nightly" in url else self.model
-            Path(dest).write_bytes(source.read_bytes())
+        def download(url, dest, sha256=None, **_):
+            data = (self.tool if "nightly" in url else self.model).read_bytes()
+            if sha256 and hashlib.sha256(data).hexdigest() != sha256:
+                raise OSError("wrong checksum")
+            Path(dest).write_bytes(data)
 
-        sha = sha or install_diarizer.hashlib.sha256(self.model.read_bytes()).hexdigest()
+        sha = sha or hashlib.sha256(self.model.read_bytes()).hexdigest()
         with (
-            mock.patch.object(install_diarizer, "download", download),
+            mock.patch.object(install_diarizer.fetch, "download", download),
             mock.patch.object(install_diarizer, "MODEL_SHA256", sha),
             redirect_stdout(io.StringIO()),
         ):
@@ -252,7 +224,7 @@ class InstallTest(unittest.TestCase):
 
     def refused(self):
         downloaded = []
-        with mock.patch.object(install_diarizer, "download", lambda *a: downloaded.append(a)):
+        with mock.patch.object(install_diarizer.fetch, "download", lambda *a: downloaded.append(a)):
             with self.assertRaisesRegex(OSError, "not a speaker-splitting install. Move it first"):
                 install_diarizer.install(self.data, "linux-x64")
         self.assertEqual(downloaded, [])
@@ -286,7 +258,7 @@ class InstallTest(unittest.TestCase):
         before = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, before)
         with (
-            mock.patch.object(install_diarizer, "download", download),
+            mock.patch.object(install_diarizer.fetch, "download", download),
             mock.patch.object(diarize, "platform_name", return_value="linux-x64"),
             mock.patch.object(sys, "argv", ["x", "--data", str(self.data)]),
             redirect_stdout(io.StringIO()),
@@ -298,7 +270,7 @@ class InstallTest(unittest.TestCase):
     def test_cut_downloads_and_truncated_archives_end_with_a_message(self):
         for error in (http.client.IncompleteRead(b""), EOFError("ended early")):
 
-            def download(url, dest, error=error):
+            def download(url, dest, error=error, **_):
                 raise error
 
             self.assertIn("Could not install speaker splitting", self.run_main(download))
@@ -306,17 +278,13 @@ class InstallTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "needs SIGTERM")
     def test_sigterm_during_an_install_cleans_the_temporary_folder(self):
-        def download(url, dest):
+        def download(url, dest, **_):
             Path(dest).write_bytes(b"part")
             os.kill(os.getpid(), signal.SIGTERM)
             time.sleep(5)
 
         self.assertIn("not installed", self.run_main(download))
         self.assertEqual(list(self.data.iterdir()), [])
-
-    def test_only_https_is_downloaded(self):
-        with self.assertRaisesRegex(OSError, "without https"):
-            install_diarizer.download("http://example.invalid/x", self.root / "x")
 
 
 if __name__ == "__main__":

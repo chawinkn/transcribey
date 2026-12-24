@@ -7,7 +7,7 @@ Needs extra packages the app itself does not: pip install ".[convert]"
 import argparse
 from pathlib import Path
 
-from .transcribe import THAI_MODELS, model_dir
+from .models import THAI_MODELS, model_dir
 
 
 def output_dir(model, data):
