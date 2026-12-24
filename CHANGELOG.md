@@ -1,5 +1,11 @@
 # transcribey
 
+## 0.12.2
+
+### Patch Changes
+
+- [#71](https://github.com/chawinkn/transcribey/pull/71) [`564de2f`](https://github.com/chawinkn/transcribey/commit/564de2fd1899ebf3c84484167938c97d8f93400b) Thanks [@chawinkn](https://github.com/chawinkn)! - Lines from the Thai models stop in the middle of a word far less often, and a word no longer appears twice at a cut. The models now read the audio in parts that end at a pause, instead of every 15 seconds. A line can be 15 seconds long instead of 12, for every model. Run a recording again to get the new lines ([#70](https://github.com/chawinkn/transcribey/issues/70)).
+
 ## 0.12.1
 
 ### Patch Changes
