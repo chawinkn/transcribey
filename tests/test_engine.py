@@ -163,6 +163,9 @@ class WhisperEngineTest(unittest.TestCase):
                 (100.0, secs, first + 0.5, first + 1.0),
             )
         self.assertNotIn("clip_timestamps", got[-1][1])
+        self.assertIsNone(got[-1][1]["chunk_length"])
+        Engine("/data/models/openthai", True, lambda **kw: None).transcribe("a.wav", "th", "")
+        self.assertEqual(got[-1][1]["chunk_length"], 15)
         self.assertEqual(CLIP_PAD, 1.0)
 
     def test_voice_lists_seconds_with_voice(self):

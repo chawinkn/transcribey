@@ -169,7 +169,9 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   previous Lines; earlier Recordings stay saved.
 - CUDA failure mid-job: `engine.use_cpu()`, then redo that Recording once. The engine is reused while
   (model, prefer_cpu) is unchanged and dropped if its process crashed.
-- Decode options are the `DECODE` constant.
+- Decode options are the `DECODE` constant. The Thai models also get `chunk_length=15`, half of
+  Whisper's 30-second window, because the model writes at most 224 tokens per window and 30 seconds
+  of Thai can need more.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 
