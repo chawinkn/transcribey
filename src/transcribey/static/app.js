@@ -1144,10 +1144,12 @@
     }
     return true;
   }
-  function visible() {
+  // a line leaves the filter once it is reviewed; keep holds its place
+  function visible(keep) {
     const f = $("#filter").value;
     return S.lines.filter(
       (l) =>
+        l.id === keep ||
         f === "all" ||
         (f === "todo" && !l.ok) ||
         (f === "check" && !l.ok && l.unsure) ||
@@ -1169,8 +1171,8 @@
     const at = (x) => S.recordings.findIndex((r) => r.id === x.rec);
     return (apart() ? at(a) - at(b) : 0) || a.start - b.start;
   }
-  function shown() {
-    const ls = visible();
+  function shown(keep) {
+    const ls = visible(keep);
     return $("#filter").value === "mixed" ? ls : [...ls, ...rows()].sort(byPlace);
   }
   function recHead(id) {
@@ -1194,7 +1196,7 @@
       : "with everyone merged in time order.";
   }
   function nextCheck(id) {
-    const v = shown(),
+    const v = shown(id),
       nx = v.slice(v.findIndex((x) => x.id === id) + 1).find((x) => x.row || (x.unsure && !x.ok));
     if (!nx) return;
     const e = document.querySelector(`[data-id="${nx.id}"]`);
@@ -1411,7 +1413,7 @@
       if (e.altKey && e.key === "Enter") {
         e.preventDefault();
         setReviewed(true);
-        const v = visible(),
+        const v = visible(l.id),
           i = v.findIndex((x) => x.id === l.id),
           nx = v[i + 1];
         if (nx) {
@@ -1435,12 +1437,8 @@
     if (n) {
       const bar = el("i");
       bar.style.width = `${(d / n) * 100}%`;
-      box.append(
-        el("span", { class: "meter" }, bar),
-        el("b", {}, String(d)),
-        ` of ${n} reviewed`,
-        c ? el("span", { class: "unsure-n" }, `${c} unsure`) : null,
-      );
+      box.append(el("span", { class: "meter" }, bar), el("b", {}, String(d)), ` of ${n} reviewed`);
+      if (c) box.append(el("span", { class: "unsure-n" }, `${c} unsure`));
     }
     sum.textContent = c ? `${c} unsure` : n && d === n ? "All reviewed" : "";
     sum.dataset.k = c ? "check" : "done";
@@ -1573,7 +1571,7 @@
         player.currentTime = Math.max(0, r.start - PAD_B);
         return;
       }
-      const v = visible(),
+      const v = visible(r.id),
         i = v.findIndex((x) => x.id === r.id);
       if ($("#auto").checked && !r.row && !r.sample && v[i + 1]) {
         playLine(v[i + 1].id);
