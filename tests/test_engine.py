@@ -14,6 +14,7 @@ from transcribey import models
 from transcribey.models import MODEL_FILES, THAI_MODELS, model_catalog
 from transcribey.transcribe import (
     CLIP_PAD,
+    DECODE,
     EngineCrashed,
     WhisperEngine,
 )
@@ -168,10 +169,54 @@ class WhisperEngineTest(unittest.TestCase):
                 (100.0, secs, first + 0.5, first + 1.0),
             )
         self.assertNotIn("clip_timestamps", got[-1][1])
-        self.assertIsNone(got[-1][1]["chunk_length"])
-        Engine("/data/models/openthai", True, lambda **kw: None).transcribe("a.wav", "th", "")
-        self.assertEqual(got[-1][1]["chunk_length"], 15)
         self.assertEqual(CLIP_PAD, 1.0)
+
+    def test_only_thai_models_read_windows_that_end_at_pauses(self):
+        word = type("W", (), {"start": 0.5, "end": 1.0, "word": " hi", "probability": 0.9})
+        segment = type("S", (), {"start": 0.5, "end": 1.0, "text": " hi", "words": [word]})
+        plain, batched = [], []
+
+        class Model:
+            def transcribe(self, audio, **kw):
+                plain.append(kw)
+                return iter([segment]), type("Info", (), {"language": "th"})
+
+        class Pipeline:
+            def __init__(self, model):
+                self.model = model
+
+            def transcribe(self, audio, **kw):
+                batched.append((self.model, kw))
+                return iter([segment]), type("Info", (), {"language": "th"})
+
+        class Engine(WhisperEngine):
+            load_audio = staticmethod(lambda path: [0.0] * 16000 * 100)
+
+            def _load(self, prefer_cpu):
+                self._model, self.device = Model(), "cpu"
+
+        library = types.ModuleType("faster_whisper")
+        library.BatchedInferencePipeline = Pipeline
+        with mock.patch.dict(sys.modules, {"faster_whisper": library}):
+            thai = Engine("/data/models/openthai", True, lambda **kw: None)
+            segs = list(thai.transcribe("a.wav", "th", "names", (10, 20))[1])
+            Engine("m", True, lambda **kw: None).transcribe("a.wav", "th", "names")
+
+        self.assertEqual((len(batched), len(plain)), (1, 1))
+        model, kw = batched[0]
+        self.assertIs(model, thai._model)
+        self.assertEqual(
+            {k: kw[k] for k in ("batch_size", "chunk_length")},
+            {"batch_size": 1, "chunk_length": 15},
+        )
+        for got in (kw, plain[0]):
+            self.assertEqual({k: got[k] for k in DECODE}, DECODE)
+            self.assertEqual((got["language"], got["hotwords"]), ("th", "names"))
+        self.assertNotIn("initial_prompt", kw)
+        self.assertEqual(plain[0]["initial_prompt"], "names")
+        self.assertNotIn("chunk_length", plain[0])
+        self.assertNotIn("batch_size", plain[0])
+        self.assertEqual((segs[0]["start"], segs[0]["words"][0]["end"]), (9.5, 10.0))
 
     def test_voice_lists_seconds_with_voice(self):
         vad = types.ModuleType("faster_whisper.vad")

@@ -63,8 +63,8 @@ DECODE = dict(
     no_repeat_ngram_size=10,
 )
 
-# Pauses of 0.6 s keep Thai Lines under 12 s.
-LINE_GAP, LINE_MAX = 0.6, 12.0
+# LINE_MAX is the length of a Thai window, so that a full window is not cut again.
+LINE_GAP, LINE_MAX = 0.6, 15.0
 
 # PONYTAIL: the part is cut out of the audio, not given as clip_timestamps, because
 # faster-whisper ignores vad_filter when clip_timestamps is set, and VAD is what keeps silence
@@ -86,13 +86,13 @@ def _starts_word(words, j):
 _THAI_FOLLOWING = re.compile(
     r"[\u0e30-\u0e3a\u0e45\u0e47-\u0e4e]"
 )  # vowels and marks written after a consonant
-_THAI_LEADING = re.compile(r"[\u0e40-\u0e44]")  # vowels written before it
+_THAI_OPEN = re.compile(
+    r"(?:[\u0e40-\u0e44]|\u0e31[\u0e48-\u0e4b]?)$"
+)  # ends in a vowel that needs a consonant after it
 
 
 def _splits_syllable(words, c):
-    return bool(
-        _THAI_FOLLOWING.match(words[c]["text"]) or _THAI_LEADING.match(words[c - 1]["text"][-1:])
-    )
+    return bool(_THAI_FOLLOWING.match(words[c]["text"]) or _THAI_OPEN.search(words[c - 1]["text"]))
 
 
 def _cut(words, lo, i, floor):
@@ -188,8 +188,8 @@ def _line(start, end, text, conf, words, who=None):
 
 def _join_fragments(lines):
     """Join Lines that were cut inside a word: a Line starting with a Thai vowel or mark that
-    cannot start a word, or after one ending in a vowel written before its consonant. Also join a
-    run of tiny Lines (3 characters or fewer, under LINE_GAP apart) with the Line after it. Some
+    cannot start a word, or after one ending in a vowel that needs a consonant after it. Also join
+    a run of tiny Lines (3 characters or fewer, under LINE_GAP apart) with the Line after it. Some
     models emit a segment per piece, which reads as one character per Line. A joined Line stays
     within LINE_MAX. Lines of different speakers join only across a cut inside a word, and keep
     the earlier one's speaker."""
@@ -204,7 +204,7 @@ def _join_fragments(lines):
             and ln["end"] - parts[0]["start"] <= LINE_MAX
             and (
                 _THAI_FOLLOWING.match(ln["text"][:1])
-                or _THAI_LEADING.match(parts[-1]["text"][-1:])
+                or _THAI_OPEN.search(parts[-1]["text"])
                 or (
                     ln.get("who") == parts[0].get("who")
                     and all(tiny(p) for p in parts)
@@ -357,15 +357,21 @@ class WhisperEngine:
         if clip:
             lo = max(0.0, clip[0] - CLIP_PAD)
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
-        # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more, so the
-        # window's end would be lost.
-        thai = Path(self.model_name).name in models.THAI_MODELS
-        segments, info = self._model.transcribe(
+        # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more. The Thai
+        # models write no time marks, so the plain reader can end a window inside a word; the
+        # batched one ends it at a pause where there is one. It puts both initial_prompt and
+        # hotwords into every window, so it gets only hotwords to leave room for the text.
+        reader, reader_options = self._model, dict(initial_prompt=prompt or None)
+        if Path(self.model_name).name in models.THAI_MODELS:
+            from faster_whisper import BatchedInferencePipeline
+
+            reader = BatchedInferencePipeline(self._model)
+            reader_options = dict(batch_size=1, chunk_length=15)
+        segments, info = reader.transcribe(
             audio,
             language=language or None,
-            initial_prompt=prompt or None,
             hotwords=prompt or None,
-            chunk_length=15 if thai else None,
+            **reader_options,
             **DECODE,
         )
         self.language = getattr(info, "language", "")

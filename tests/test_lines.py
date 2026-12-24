@@ -152,6 +152,16 @@ class LinesFromSegmentsTest(unittest.TestCase):
             lines({**seg(0, "ดีโอเค"), "end": 2.3, "words": leading}),
             [("ดี", 0.0, 0.3), ("โอเค", 2.0, 2.3)],
         )
+        toned = [w("ดี", 0.0, 0.3), w("ตั้", 0.3, 0.4), w("ง", 2.0, 2.1), w("ใจ", 2.1, 2.3)]
+        self.assertEqual(
+            lines({**seg(0, "ดีตั้งใจ"), "end": 2.3, "words": toned}),
+            [("ดี", 0.0, 0.3), ("ตั้งใจ", 2.0, 2.3)],
+        )
+        whole = [w("ดี", 0.0, 0.3), w("ก็", 0.3, 0.6), w("ได้", 2.0, 2.3)]
+        self.assertEqual(
+            lines({**seg(0, "ดีก็ได้"), "end": 2.3, "words": whole}),
+            [("ดีก็", 0.0, 0.6), ("ได้", 2.0, 2.3)],
+        )
 
     def test_syllable_piece_between_two_pauses_joins_the_next_line(self):
         words = [
@@ -198,11 +208,16 @@ class LinesFromSegmentsTest(unittest.TestCase):
     def test_tiny_lines_far_apart_stay_separate(self):
         self.assertEqual(lines(seg(0, "ใช่"), seg(5, "ครับ")), [("ใช่", 0, 1), ("ครับ", 5, 6)])
 
-    def test_joined_run_stays_within_twelve_seconds(self):
-        out = lines(*[{**seg(i * 0.5, "ก"), "end": i * 0.5 + 0.5} for i in range(30)])
+    def test_joined_run_stays_within_fifteen_seconds(self):
+        out = lines(*[{**seg(i * 0.5, "ก"), "end": i * 0.5 + 0.5} for i in range(40)])
         self.assertGreater(len(out), 1)
-        self.assertTrue(all(end - start <= 12 for _, start, end in out))
-        self.assertEqual("".join(t for t, _, _ in out), "ก" * 30)
+        self.assertTrue(all(end - start <= 15 for _, start, end in out))
+        self.assertEqual("".join(t for t, _, _ in out), "ก" * 40)
+
+    def test_fifteen_seconds_without_a_pause_stay_one_line(self):
+        words = [w(f" w{i}", i * 0.5, i * 0.5 + 0.5) for i in range(30)]
+        out = lines({**seg(0, "x"), "end": 15.0, "words": words})
+        self.assertEqual([(a, b) for _, a, b in out], [(0.0, 15.0)])
 
     def test_joined_english_pieces_keep_a_space(self):
         def piece(t, a):
@@ -219,7 +234,7 @@ class LinesFromSegmentsTest(unittest.TestCase):
             lines({**seg(0, "ก็ จริง"), "end": 1.2, "words": words}), [("ก็ จริง", 0.0, 1.2)]
         )
 
-    def test_line_over_twelve_seconds_splits_at_its_biggest_pause(self):
+    def test_line_over_fifteen_seconds_splits_at_its_biggest_pause(self):
         words = [w(f" w{i}", i * 0.55, i * 0.55 + 0.5) for i in range(15)]
         words += [
             w(f" w{i}", 8.6 + (i - 15) * 0.55, 8.6 + (i - 15) * 0.55 + 0.5) for i in range(15, 30)
@@ -296,6 +311,8 @@ class SpeakerSplitTest(unittest.TestCase):
         words = [w("ดี", 0.0, 0.5), w("โ", 0.5, 1.0), w("อ", 1.0, 1.5), w("เค", 1.5, 2.0)]
         turns = [[0.0, 1.0, 0], [1.0, 2.0, 1]]
         self.assertEqual(spoken(words, turns), [("ดี", 0), ("โอเค", 1)])
+        words = [w("ดี", 0.0, 0.5), w("ครั", 0.5, 1.0), w("บ", 1.0, 1.5), w("ผม", 1.5, 2.0)]
+        self.assertEqual(spoken(words, turns), [("ดี", 0), ("ครับผม", 1)])
 
     def test_a_change_inside_the_only_word_is_not_cut(self):
         words = [w("ก", 0.0, 0.2), w("าร", 0.2, 1.4)]
@@ -341,6 +358,8 @@ class SpeakerSplitTest(unittest.TestCase):
         self.assertEqual([(ln["text"], ln["who"]) for ln in got], [("ใช่", 0), ("ครับ", 1)])
         got = lines_from_segments([seg(0, "โ"), seg(1, "อเค")], turns)
         self.assertEqual([(ln["text"], ln["who"]) for ln in got], [("โอเค", 0)])
+        got = lines_from_segments([seg(0, "ครั"), seg(1, "บ")], turns)
+        self.assertEqual([(ln["text"], ln["who"]) for ln in got], [("ครับ", 0)])
 
     def test_no_turns_adds_no_speaker(self):
         self.assertNotIn("who", full_lines(seg(0, "hello"))[0])
