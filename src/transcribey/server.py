@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,12 +86,25 @@ INSTALL_POST = {
 }
 
 
+class Server(ThreadingHTTPServer):
+    # on Windows, address reuse lets two programs listen on one port
+    allow_reuse_address = os.name != "nt"
+
+
 def make_server(host, port, project, job):
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd = Server((host, port), Handler)
     httpd.project, httpd.job = project, job
     # after the port is taken: a second copy that cannot start must not touch running downloads
     httpd.installs = installs.Installs(project.dir, job)
     return httpd
+
+
+def stop_work(httpd, job):
+    """Stop a running job and download so they clean up after themselves."""
+    if job.running:
+        job.cancel()
+        job.wait(5)
+    httpd.installs.close()
 
 
 class Handler(BaseHTTPRequestHandler):

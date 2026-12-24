@@ -255,6 +255,15 @@ class ConvertTest(Base):
         self.assertEqual((item["phase"], item["error"]), ("done", None))
         self.assertEqual(models.model_state(self.data, "typhoon"), "installed")
 
+    def test_the_packaged_app_converts_with_its_own_program(self):
+        seen = []
+        patch(self, sys, "frozen", True, create=True)
+        patch(self, diarize, "run", lambda args, *_: seen.append(args) or "")
+        self.installs._convert({"stop": threading.Event()}, self.root / "src", self.root / "dst")
+        self.assertEqual(
+            seen, [[sys.executable, "--convert", str(self.root / "src"), str(self.root / "dst")]]
+        )
+
     def test_stop_while_converting_leaves_nothing(self):
         self.child("import time; time.sleep(60)")
         self.installs.add("typhoon")

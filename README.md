@@ -41,9 +41,21 @@ Tuned for **Thai and English**, including mixed speech:
 
 ## Getting started
 
-Run Transcribey via Docker (bundles `large-v3`) or with Python directly. After it starts, you download speech models and speaker splitting from the page.
+Install the Windows app, run Transcribey via Docker (bundles `large-v3`), or run it with Python directly. After it starts, you download speech models and speaker splitting from the page.
 
-### Option 1: Docker
+### Option 1: Windows app
+
+The app runs in its own window. It doesn't need Python, Docker, a browser tab, a terminal, or administrator rights. It needs 64-bit Windows with Microsoft Edge WebView2, which most computers already have.
+
+1. From the [Releases page](https://github.com/chawinkn/transcribey/releases), download `Transcribey-<version>-windows-x64-setup.exe`.
+2. Run the file. The installer isn't signed, so Windows SmartScreen can show **Windows protected your PC**, which means that Windows doesn't know the publisher. If you downloaded the file from the Releases page, click **More info**, and then click **Run anyway**.
+3. Open **Transcribey** from the Start menu.
+
+Your recordings, transcripts, and models are in `%LOCALAPPDATA%\Transcribey`. Uninstalling Transcribey keeps this folder. To delete your data too, delete the folder after you uninstall: paste `%LOCALAPPDATA%` into the File Explorer address bar, and then delete `Transcribey`.
+
+The Windows app uses the processor for now, even if you have an NVIDIA graphics card.
+
+### Option 2: Docker
 
 Prerequisites: [Docker](https://docs.docker.com/get-docker/), plus an NVIDIA GPU with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) for GPU acceleration.
 
@@ -60,7 +72,7 @@ Open http://127.0.0.1:8765. Transcripts persist in the `transcribey_data` volume
 > [!IMPORTANT]
 > Keep `127.0.0.1:` in `-p`. The server has no authentication; exposing it to other interfaces lets anyone on your network access your transcripts.
 
-### Option 2: Python
+### Option 3: Python
 
 Prerequisites: [Python](https://www.python.org/downloads/) 3.9+ (and CUDA 12 drivers for NVIDIA GPU acceleration).
 
@@ -191,6 +203,8 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 | Path | Purpose |
 |---|---|
 | `src/transcribey/__main__.py` | CLI entry point and server startup |
+| `src/transcribey/desktop.py` | Entry point of the Windows app |
+| `packaging/` | PyInstaller spec, Windows installer script, and smoke test |
 | `src/transcribey/project.py` | State persistence, review rules, exports |
 | `src/transcribey/transcribe.py` | Engine worker, Whisper loading, background jobs |
 | `src/transcribey/server.py` | HTTP server, API routes, Range audio streaming |

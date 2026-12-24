@@ -94,7 +94,7 @@ def convert(src, dst):
         shutil.copyfile(src / name, dst / name)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="python -m transcribey.convert_weights",
         description=__doc__,
@@ -102,7 +102,7 @@ def main():
     )
     ap.add_argument("src", help="folder with the safetensors model")
     ap.add_argument("dst", help="folder for the converted model")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     convert(args.src, args.dst)
 
 

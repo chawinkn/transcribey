@@ -213,8 +213,11 @@ class Installs:
         """In a process of its own, which gives its memory back and can be stopped at once."""
         with self._lock:
             item["phase"] = "converting"
-        module = "transcribey.convert_weights"
-        args = [sys.executable, "-X", "utf8", "-m", module, str(src), str(dst)]
+        if getattr(sys, "frozen", False):  # the packaged app has no python -m
+            args = [sys.executable, "--convert", str(src), str(dst)]
+        else:
+            module = "transcribey.convert_weights"
+            args = [sys.executable, "-X", "utf8", "-m", module, str(src), str(dst)]
         package = Path(__file__).resolve().parents[1]  # -m imports from the working directory first
         try:
             if diarize.run(args, package, item["stop"].is_set, "converting failed") is None:

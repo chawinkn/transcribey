@@ -8,14 +8,16 @@ Visual rules for the page: `docs/DESIGN.md`.
 Dependencies: stdlib only, plus `faster-whisper` (which pulls in `av` and `numpy`). Domain terms:
 `GLOSSARY.md`; user-facing changes: `CHANGELOG.md`.
 
-Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__`, no cycles.
+Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__` and `desktop`, no
+cycles.
 `models` and `fetch` import no other module of the package. `transcribe` also imports `models`;
 `install_diarizer` imports `diarize` and `fetch`; `installs` imports `diarize`, `fetch`,
-`install_diarizer` and `models`; `server` also imports `installs`, `models` and `diarize`. All of it is the
+`install_diarizer` and `models`; `server` also imports `installs`, `models` and `diarize`; `desktop`
+also imports `installs` and `convert_weights`. All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
 `Job(proj)` and `server.make_server(host, port, proj, job)`. Tests are one file per module in
-`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`),
+`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`),
 with the shared helpers and fake engines in `tests/helpers.py`. Dependencies,
 entry point and ruff settings are in `pyproject.toml`.
 
@@ -118,7 +120,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   only when complete. On start, `Installs` removes `.part-` leftovers that nothing has written to
   for an hour (`STALE`), because another copy of the app may share the folder.
 - A model with `convert` is converted inside the same `.part-` folder by a child process
-  (`convert_weights`), so stopping it frees its memory at once.
+  (`convert_weights`; in the packaged app, `Transcribey.exe --convert`), so stopping it frees its
+  memory at once.
 - Deletion renames the folder to a `.part-` name first, so a stop halfway never leaves a model that
   looks installed.
 - Locks: `Installs` holds its lock while it calls `job.unless_using(folder, change)`, which takes
@@ -212,7 +215,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 
 - `Handler` (stdlib `BaseHTTPRequestHandler`) reads `self.server.project` and `.job`.
   `make_server()` builds the `ThreadingHTTPServer` on `--host` (default 127.0.0.1; Docker uses
-  0.0.0.0).
+  0.0.0.0). On Windows it turns address reuse off, so a taken port fails. `stop_work()` cancels a
+  running job and closes `Installs`; `__main__` and `desktop` both end with it.
 - `Handler.allowed()` answers 403 to any request whose `Host` is not 127.0.0.1, localhost or [::1]
   (DNS rebinding) and to any POST whose `Origin` differs from `Host` (cross-site).
 - JSON API under `/api/*`: state, status, transcribe (`recordings`), cancel, lines (updates may
@@ -250,3 +254,23 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - `__main__.py`: argparse, builds `Project` and `Job`, starts the server and removes leftover split
   audio. `serve()` handles Ctrl+C, SIGTERM and SIGHUP (unless ignored) by cancelling a running job
   and waiting up to 5 s, then closes `Installs`; the engine child ignores SIGINT.
+
+## `desktop.py` and `packaging/`
+
+`desktop.py` is the Windows app. It isn't used by the command or by Docker.
+
+- `main()` gives a windowed app its missing stdout and stderr, then calls `freeze_support()` for
+  the engine's process. `--convert SRC DST` only runs `convert_weights`, and exits with 1 and a
+  traceback on failure, because an unhandled exception would open a dialog.
+- One copy runs at a time: a named mutex, which the installer checks as `AppMutex`. A second start
+  brings the first window to the front.
+- Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
+  `localStorage` survives, or any free port when that is taken.
+- The window is pywebview with WebView2. Without WebView2, a message box links to its download.
+- Closing asks first while a job or a download runs. A confirmed close hides the window for
+  `SAVE_SECONDS`, so the page can save the last edit, and then destroys it.
+- `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
+  in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
+  setup file, which leaves the data folder alone on uninstall. `smoke_test.py` installs, tests, and
+  uninstalls it. `.github/workflows/windows.yml` runs all of this, and drafts a release on a `v*`
+  tag.

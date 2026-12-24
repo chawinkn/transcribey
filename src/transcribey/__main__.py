@@ -32,10 +32,7 @@ def serve(httpd, job):
     except KeyboardInterrupt:
         for number in [signal.SIGINT, *stops]:
             signal.signal(number, signal.SIG_IGN)
-        if job.running:
-            job.cancel()
-            job.wait(5)
-        httpd.installs.close()
+        server.stop_work(httpd, job)
         print("\nBye.")
 
 
