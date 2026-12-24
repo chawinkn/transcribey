@@ -1002,138 +1002,122 @@
     $("#stop").disabled = !running;
     if (running && $("#stop").textContent === "Stopping…" && !j.cancel)
       $("#stop").textContent = "Stop";
-    if (running) {
-      if (j.phase === "loading") $("#jobWho").textContent = "Getting the model ready…";
-      else $("#jobWho").replaceChildren(`Recording ${j.index + 1} of ${j.count}: `, code(j.who));
-      const frac = j.check
-        ? j.index / j.count
-        : j.dur > 0
-          ? Math.min(1, (j.index + j.pos / j.dur) / j.count)
-          : 0;
-      $("#jobBar").style.width = `${j.phase === "loading" ? 3 : frac * 100}%`;
-      let t = j.message || "";
-      if (j.check) {
-        $("#chk").textContent = "Stop";
-        $("#chkMsg").textContent = `Recording ${j.index + 1} of ${j.count}: ${j.message}`;
-      } else if (j.phase === "working" && j.message) {
-        t += ` · ${fmt(j.elapsed)} elapsed`;
-      } else if (j.phase === "working") {
-        const listen = j.listen ?? j.elapsed;
-        t =
-          `Heard ${fmt(j.pos)}` +
-          (j.dur ? ` of ${fmt(j.dur)}` : "") +
-          ` · ${fmt(j.elapsed)} elapsed · using the ${j.device === "cuda" ? "graphics card" : "processor"}`;
-        if (j.pos > 20 && j.dur && listen > 10) {
-          const left = (j.dur - j.pos) * (listen / Math.max(1, (j.audio_done || 0) + j.pos));
-          t += ` · about ${fmt(left)} left for this recording`;
-        }
+    if (running) showRun(j);
+    else await showEnd(j);
+  }
+  function showRun(j) {
+    if (j.phase === "loading") $("#jobWho").textContent = "Getting the model ready…";
+    else $("#jobWho").replaceChildren(`Recording ${j.index + 1} of ${j.count}: `, code(j.who));
+    const frac = j.check
+      ? j.index / j.count
+      : j.dur > 0
+        ? Math.min(1, (j.index + j.pos / j.dur) / j.count)
+        : 0;
+    $("#jobBar").style.width = `${j.phase === "loading" ? 3 : frac * 100}%`;
+    let t = j.message || "";
+    if (j.check) {
+      $("#chk").textContent = "Stop";
+      $("#chkMsg").textContent = `Recording ${j.index + 1} of ${j.count}: ${j.message}`;
+    } else if (j.phase === "working" && j.message) {
+      t += ` · ${fmt(j.elapsed)} elapsed`;
+    } else if (j.phase === "working") {
+      const listen = j.listen ?? j.elapsed;
+      t =
+        `Heard ${fmt(j.pos)}` +
+        (j.dur ? ` of ${fmt(j.dur)}` : "") +
+        ` · ${fmt(j.elapsed)} elapsed · using the ${j.device === "cuda" ? "graphics card" : "processor"}`;
+      if (j.pos > 20 && j.dur && listen > 10) {
+        const left = (j.dur - j.pos) * (listen / Math.max(1, (j.audio_done || 0) + j.pos));
+        t += ` · about ${fmt(left)} left for this recording`;
       }
-      $("#jobText").textContent = t;
-      $("#jobNote").textContent = j.note || "";
-      renderLanes(j);
-      $("#live").textContent = "";
-      for (const r of j.recent || []) $("#live").append(el("div", {}, r));
-    } else {
-      clearInterval(polling);
-      polling = null;
-      chkNote = j.check ? j.error || j.note || "" : "";
-      $("#review").open = false;
-      $("#job").classList.add("hide");
-      const end = $("#jobEnd"),
-        skipped = (j.phase === "done" && j.skipped) || [];
-      end.textContent = "";
-      if (j.phase === "error") {
-        end.append(
-          el(
-            "div",
-            { class: "box bad" },
-            el(
-              "b",
-              {},
-              j.failed === "split"
-                ? "Finding who speaks stopped with an error. "
-                : "Whisper stopped with an error. ",
-            ),
-            j.error,
-            el(
-              "p",
-              { class: "small" },
-              j.failed === "split"
-                ? "Nothing you did is lost. To transcribe it anyway, choose one person under Who speaks, then start again."
-                : 'Nothing you did is lost. Try a smaller speech model, or choose "Processor only", then start again.',
-            ),
-            el(
-              "details",
-              {},
-              el("summary", {}, "Technical details"),
-              el(
-                "pre",
-                {},
-                `${j.error}\n${j.trace || ""}\nengine python ${S.env.py} cuda=${S.env.cuda}`,
-              ),
-            ),
-          ),
-        );
-      } else if (j.phase === "cancelled")
-        end.append(
-          el(
-            "div",
-            { class: "box warn" },
-            "Stopped. Recordings that finished were saved; the one in progress kept its previous lines.",
-          ),
-        );
-      else if (skipped.length) {
-        const one = skipped.length === 1;
-        end.append(
-          el(
-            "div",
-            { class: "box warn" },
-            el("b", {}, "Not everything was transcribed. "),
-            "No speakers were found in ",
-            codes(skipped.map((id) => rec(id)?.name || "?")),
-            `, so nothing changed there. To transcribe ${one ? "it" : "them"} anyway, choose one person ${one ? "" : "for each "}under Who speaks, then start again.`,
-            j.ids.length > skipped.length ? " The other recordings are done." : null,
-          ),
-        );
-      } else if (j.phase === "done" && j.check)
-        end.append(
-          el(
-            "div",
-            { class: `box ${j.note ? "warn" : "ok"}` },
-            el("b", {}, j.note ? "Not fully checked. " : "Done. "),
-            j.note
-              ? j.note
-              : `Checked in ${fmt(j.seconds)}. Missed speech rows now show in Transcript lines in step 3.`,
-          ),
-        );
-      else if (j.phase === "done" && j.stretch)
-        end.append(
-          el(
-            "div",
-            { class: "box ok" },
-            el("b", {}, "Done. "),
-            `That part was transcribed again in ${fmt(j.seconds)}. Open Transcript lines in step 3.`,
-          ),
-        );
-      else if (j.phase === "done")
-        end.append(
-          el(
-            "div",
-            { class: "box ok" },
-            el("b", {}, "Done. "),
-            `Finished in ${fmt(j.seconds)}. Open Transcript lines in step 3. Start with "unsure", then "TH/EN", where the model slips most.`,
-          ),
-        );
-      if (j.phase === "done" && !(skipped.length && skipped.length === j.ids.length))
-        $("#newTag").hidden = false;
-      // a failed or skipped Recording stays ticked, ready to start again
-      const full = !j.check && !j.stretch;
-      if (j.phase !== "error") picks.clear();
-      if (full) for (const id of j.phase === "error" ? j.ids || [] : skipped) picks.set(id, true);
-      if (j.phase === "done" && full)
-        for (const id of j.ids || []) if (!skipped.includes(id)) modeWas.delete(id);
-      await refresh();
     }
+    $("#jobText").textContent = t;
+    $("#jobNote").textContent = j.note || "";
+    renderLanes(j);
+    $("#live").textContent = "";
+    for (const r of j.recent || []) $("#live").append(el("div", {}, r));
+  }
+  function endBox(j, skipped) {
+    if (j.phase === "error") {
+      const split = j.failed === "split";
+      return [
+        "bad",
+        el(
+          "b",
+          {},
+          split ? "Finding who speaks stopped with an error. " : "Whisper stopped with an error. ",
+        ),
+        j.error,
+        el(
+          "p",
+          { class: "small" },
+          split
+            ? "Nothing you did is lost. To transcribe it anyway, choose one person under Who speaks, then start again."
+            : 'Nothing you did is lost. Try a smaller speech model, or choose "Processor only", then start again.',
+        ),
+        el(
+          "details",
+          {},
+          el("summary", {}, "Technical details"),
+          el(
+            "pre",
+            {},
+            `${j.error}\n${j.trace || ""}\nengine python ${S.env.py} cuda=${S.env.cuda}`,
+          ),
+        ),
+      ];
+    }
+    if (j.phase === "cancelled")
+      return [
+        "warn",
+        "Stopped. Recordings that finished were saved; the one in progress kept its previous lines.",
+      ];
+    if (skipped.length) {
+      const one = skipped.length === 1;
+      return [
+        "warn",
+        el("b", {}, "Not everything was transcribed. "),
+        "No speakers were found in ",
+        codes(skipped.map((id) => rec(id)?.name || "?")),
+        `, so nothing changed there. To transcribe ${one ? "it" : "them"} anyway, choose one person ${one ? "" : "for each "}under Who speaks, then start again.`,
+        j.ids.length > skipped.length ? " The other recordings are done." : null,
+      ];
+    }
+    if (j.phase !== "done") return null;
+    const note = j.check && j.note;
+    return [
+      note ? "warn" : "ok",
+      el("b", {}, note ? "Not fully checked. " : "Done. "),
+      note ||
+        (j.check
+          ? `Checked in ${fmt(j.seconds)}. Missed speech rows now show in Transcript lines in step 3.`
+          : j.stretch
+            ? `That part was transcribed again in ${fmt(j.seconds)}. Open Transcript lines in step 3.`
+            : `Finished in ${fmt(j.seconds)}. Open Transcript lines in step 3. Start with "unsure", then "TH/EN", where the model slips most.`),
+    ];
+  }
+  async function showEnd(j) {
+    clearInterval(polling);
+    polling = null;
+    chkNote = j.check ? j.error || j.note || "" : "";
+    $("#review").open = false;
+    $("#job").classList.add("hide");
+    const skipped = (j.phase === "done" && j.skipped) || [];
+    $("#jobEnd").textContent = "";
+    const box = endBox(j, skipped);
+    if (box) {
+      const [kind, ...content] = box;
+      $("#jobEnd").append(el("div", { class: `box ${kind}` }, ...content));
+    }
+    if (j.phase === "done" && !(skipped.length && skipped.length === j.ids.length))
+      $("#newTag").hidden = false;
+    // a failed or skipped Recording stays ticked, ready to start again
+    const full = !j.check && !j.stretch;
+    if (j.phase !== "error") picks.clear();
+    if (full) for (const id of j.phase === "error" ? j.ids || [] : skipped) picks.set(id, true);
+    if (j.phase === "done" && full)
+      for (const id of j.ids || []) if (!skipped.includes(id)) modeWas.delete(id);
+    await refresh();
   }
 
   const pend = new Map();
@@ -1284,6 +1268,163 @@
       ),
     );
   }
+  function lineSpeaker(l) {
+    const who = el(
+      "select",
+      {
+        class: "whosel",
+        "aria-label": `Speaker of the line at ${fmt(l.start)}`,
+        title: spk(l.spk)?.name || "",
+        "data-key": `line-${l.id}`,
+      },
+      face(),
+      S.speakers.map((s) => el("option", { value: s.id }, s.name)),
+      el("option", { value: "new" }, "New speaker"),
+    );
+    who.value = l.spk;
+    who.onchange = async () => {
+      await flush();
+      queue(l.id, { spk: who.value });
+      if (await flush()) await refresh();
+      else who.value = l.spk;
+    };
+    return who;
+  }
+  function lineTags(l) {
+    const tags = el("div", { class: "tags" });
+    if (l.mixed) tags.append(el("span", { class: "tag" }, "TH/EN"));
+    if (l.unsure) {
+      const w = l.unsure_words.map(([a, b]) => l.text.slice(a, b)),
+        n = w.length > 3 ? ` +${w.length - 3}` : "";
+      const why = el(
+        "span",
+        { class: "why" },
+        l.reasons
+          .map((r) => (r === "unsure word" ? `unsure word: ${w.slice(0, 3).join(", ")}${n}` : r))
+          .join(" · "),
+      );
+      tags.append(el("span", { class: "tag low" }, "unsure"), why);
+    }
+    return tags;
+  }
+  function lineRow(l) {
+    const who = lineSpeaker(l),
+      ta = el("textarea", { lang: "th", spellcheck: "false" });
+    ta.value = l.text;
+    let mir = null,
+      at = 0;
+    if (l.unsure_words?.length) {
+      mir = el("div", { class: "mirror", "aria-hidden": "true" });
+      for (const [a, b] of l.unsure_words) {
+        mir.append(l.text.slice(at, a), el("u", {}, l.text.slice(a, b)));
+        at = b;
+      }
+      mir.append(l.text.slice(at));
+    }
+    const ck = el("input", { type: "checkbox" });
+    ck.checked = l.ok;
+    const row = el("div", {
+      class: `line${l.ok ? " done" : ""}`,
+      "data-id": l.id,
+      style: `--spk:${col(l.spk)}`,
+    });
+    const tags = lineTags(l);
+    row.append(
+      el(
+        "div",
+        { class: "meta" },
+        el("div", {}, el("button", { class: "play", onclick: () => playLine(l.id) }, "▶")),
+        el(
+          "div",
+          { class: "who" },
+          el("span", { class: "dot", style: `background:${col(l.spk)}` }),
+          who,
+        ),
+        el("div", { class: "t" }, `${fmt(l.start)} – ${fmt(l.end)}`),
+        tags,
+      ),
+      el(
+        "div",
+        {},
+        el("div", { class: "hl" }, ta, mir),
+        el(
+          "div",
+          { class: "acts" },
+          el("label", {}, ck, " reviewed"),
+          el(
+            "button",
+            {
+              onclick: async () => {
+                await flush();
+                const r = await api("/api/line/add", { after: l.id });
+                S.lines.push(r.line);
+                S.lines.sort(byPlace);
+                renderLines();
+                document.querySelector(`[data-id="${r.line.id}"] textarea`)?.focus();
+              },
+            },
+            "+ line below",
+          ),
+          el(
+            "button",
+            {
+              class: "danger",
+              onclick: async () => {
+                if (!l.text || (await ask("Delete this line?", { ok: "Delete" }))) {
+                  const ids = [...$("#list").querySelectorAll("textarea")].map(
+                      (t) => t.closest(".line").dataset.id,
+                    ),
+                    i = ids.indexOf(l.id),
+                    near = ids[i + 1] || ids[i - 1];
+                  await api("/api/line/delete", { id: l.id });
+                  await refresh();
+                  document.querySelector(`[data-id="${near}"] textarea`)?.focus();
+                }
+              },
+            },
+            "delete",
+          ),
+          (l.reasons || []).includes("missed speech") ? againBtn(l.rec, l.start, l.end) : null,
+          l.edited ? el("span", { class: "tag" }, "edited") : null,
+        ),
+      ),
+    );
+    ta.addEventListener("input", () => {
+      mir?.remove();
+      tags.querySelector(".why")?.remove();
+      tags.querySelector(".low")?.remove();
+      l.unsure_words = [];
+      l.reasons = [];
+      l.unsure = false;
+      l.text = ta.value;
+      autosize(ta);
+      queue(l.id, { text: ta.value });
+    });
+    const setReviewed = (ok) => {
+      l.ok = ck.checked = ok;
+      row.classList.toggle("done", ok);
+      queue(l.id, { ok });
+      counts();
+    };
+    ck.onchange = () => setReviewed(ck.checked);
+    ta.addEventListener("keydown", (e) => {
+      if (e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        setReviewed(true);
+        const v = visible(),
+          i = v.findIndex((x) => x.id === l.id),
+          nx = v[i + 1];
+        if (nx) {
+          document.querySelector(`[data-id="${nx.id}"] textarea`)?.focus();
+          playLine(nx.id);
+        }
+      } else if (e.altKey && e.key === "ArrowDown") {
+        e.preventDefault();
+        nextCheck(l.id);
+      }
+    });
+    return row;
+  }
   function counts() {
     const n = S.lines.length,
       d = S.lines.filter((l) => l.ok).length;
@@ -1321,161 +1462,7 @@
         under = l.rec;
         list.append(recHead(under));
       }
-      if (l.row) {
-        list.append(missedRow(l));
-        continue;
-      }
-      const who = el(
-          "select",
-          {
-            class: "whosel",
-            "aria-label": `Speaker of the line at ${fmt(l.start)}`,
-            title: spk(l.spk)?.name || "",
-            "data-key": `line-${l.id}`,
-          },
-          face(),
-          S.speakers.map((s) => el("option", { value: s.id }, s.name)),
-          el("option", { value: "new" }, "New speaker"),
-        ),
-        ta = el("textarea", { lang: "th", spellcheck: "false" });
-      ta.value = l.text;
-      who.value = l.spk;
-      who.onchange = async () => {
-        await flush();
-        queue(l.id, { spk: who.value });
-        if (await flush()) await refresh();
-        else who.value = l.spk;
-      };
-      let mir = null,
-        at = 0;
-      if (l.unsure_words?.length) {
-        mir = el("div", { class: "mirror", "aria-hidden": "true" });
-        for (const [a, b] of l.unsure_words) {
-          mir.append(l.text.slice(at, a), el("u", {}, l.text.slice(a, b)));
-          at = b;
-        }
-        mir.append(l.text.slice(at));
-      }
-      const ck = el("input", { type: "checkbox" });
-      ck.checked = l.ok;
-      const row = el("div", {
-        class: `line${l.ok ? " done" : ""}`,
-        "data-id": l.id,
-        style: `--spk:${col(l.spk)}`,
-      });
-      const tags = el("div", { class: "tags" });
-      if (l.mixed) tags.append(el("span", { class: "tag" }, "TH/EN"));
-      let why = null;
-      if (l.unsure) {
-        const w = l.unsure_words.map(([a, b]) => l.text.slice(a, b)),
-          n = w.length > 3 ? ` +${w.length - 3}` : "";
-        why = el(
-          "span",
-          { class: "why" },
-          l.reasons
-            .map((r) => (r === "unsure word" ? `unsure word: ${w.slice(0, 3).join(", ")}${n}` : r))
-            .join(" · "),
-        );
-        tags.append(el("span", { class: "tag low" }, "unsure"), why);
-      }
-      row.append(
-        el(
-          "div",
-          { class: "meta" },
-          el("div", {}, el("button", { class: "play", onclick: () => playLine(l.id) }, "▶")),
-          el(
-            "div",
-            { class: "who" },
-            el("span", { class: "dot", style: `background:${col(l.spk)}` }),
-            who,
-          ),
-          el("div", { class: "t" }, `${fmt(l.start)} – ${fmt(l.end)}`),
-          tags,
-        ),
-        el(
-          "div",
-          {},
-          el("div", { class: "hl" }, ta, mir),
-          el(
-            "div",
-            { class: "acts" },
-            el("label", {}, ck, " reviewed"),
-            el(
-              "button",
-              {
-                onclick: async () => {
-                  await flush();
-                  const r = await api("/api/line/add", { after: l.id });
-                  S.lines.push(r.line);
-                  S.lines.sort(byPlace);
-                  renderLines();
-                  document.querySelector(`[data-id="${r.line.id}"] textarea`)?.focus();
-                },
-              },
-              "+ line below",
-            ),
-            el(
-              "button",
-              {
-                class: "danger",
-                onclick: async () => {
-                  if (!l.text || (await ask("Delete this line?", { ok: "Delete" }))) {
-                    const ids = [...list.querySelectorAll("textarea")].map(
-                        (t) => t.closest(".line").dataset.id,
-                      ),
-                      i = ids.indexOf(l.id),
-                      near = ids[i + 1] || ids[i - 1];
-                    await api("/api/line/delete", { id: l.id });
-                    await refresh();
-                    document.querySelector(`[data-id="${near}"] textarea`)?.focus();
-                  }
-                },
-              },
-              "delete",
-            ),
-            (l.reasons || []).includes("missed speech") ? againBtn(l.rec, l.start, l.end) : null,
-            l.edited ? el("span", { class: "tag" }, "edited") : null,
-          ),
-        ),
-      );
-      ta.addEventListener("input", () => {
-        mir?.remove();
-        why?.remove();
-        tags.querySelector(".low")?.remove();
-        l.unsure_words = [];
-        l.reasons = [];
-        l.unsure = false;
-        l.text = ta.value;
-        autosize(ta);
-        queue(l.id, { text: ta.value });
-      });
-      ck.onchange = () => {
-        l.ok = ck.checked;
-        row.classList.toggle("done", l.ok);
-        queue(l.id, { ok: l.ok });
-        counts();
-      };
-      ta.addEventListener("keydown", (e) => {
-        if (e.altKey && e.key === "Enter") {
-          e.preventDefault();
-          l.ok = true;
-          ck.checked = true;
-          row.classList.add("done");
-          queue(l.id, { ok: true });
-          counts();
-          const v = visible(),
-            i = v.findIndex((x) => x.id === l.id),
-            nx = v[i + 1];
-          if (nx) {
-            document.querySelector(`[data-id="${nx.id}"] textarea`)?.focus();
-            playLine(nx.id);
-          }
-        } else if (e.altKey && e.key === "ArrowDown") {
-          e.preventDefault();
-          nextCheck(l.id);
-        }
-      });
-      list.append(row);
+      list.append(l.row ? missedRow(l) : lineRow(l));
     }
     const tas = [...list.querySelectorAll("textarea")]; // batch: one layout, not one per line
     for (const t of tas) t.style.height = "auto";

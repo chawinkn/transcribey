@@ -233,7 +233,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   fonts are sent with `Cache-Control: public, max-age=604800`, everything else `no-store`. No build
   step.
 - The page is four steps; steps 3 and 4 stay hidden until Lines exist. The review area is one
-  `details#review` ("Transcript lines"), closed by default and closed again by `tick()` whenever a
+  `details#review` ("Transcript lines"), closed by default and closed again by `showEnd()` whenever a
   job ends. Dialogs use one `<dialog>` (`ask`, `tell`), not `confirm()` or `alert()`.
 - The chosen speech model is kept in `localStorage` (`transcribey.model`). A finished download does
   not change the model in use. `app.js` polls `/api/installs` every second while a download is
