@@ -199,7 +199,7 @@ A box in step 2 (1px `--line` border, `--r-md`, `--field` fill) with a header an
 | --- | --- |
 | Not installed | Pearl **Download** with an arrow icon |
 | Waiting | `Waiting` and pearl **Stop** |
-| Downloading | 6px pill progress bar (`--line` track, `--btn-grad` fill), then percent, `Starting`, `Checking`, or `Converting`, and pearl **Stop** |
+| Downloading | 6px pill progress bar (`--line` track, `--btn-grad` fill), then percent, `Starting`, `Checking`, or `Converting`, and pearl **Stop**. Without a percent, a 40% fill moves from side to side, or the track stays empty with reduced motion |
 | Failed | Pearl **Try again**; the reason shows in `--bad` under the note |
 | Installed | Blue outline **Use** |
 | In use | **In use** in `--accent`, 600, with a drawn check. The row has a 10% `--accent` tint |
