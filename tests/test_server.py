@@ -131,11 +131,10 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(env["diarizer"]["size"], diarize.SIZE)
         keys = {"name", "title", "note", "quality", "size", "thai", "slow", "state"}
         for model in env["models"]:
-            self.assertLessEqual(keys | {"removable", "downloadable"}, set(model))
+            self.assertLessEqual(keys | {"removable"}, set(model))
         self.assertEqual(json.loads(self.request("GET", "/api/installs")[2]), {"items": {}})
         for path, name, error in (
             ("/api/install", "nope", "Unknown model"),
-            ("/api/install", "typhoon", "This model cannot be downloaded"),
             ("/api/install/cancel", None, "Unknown model"),
             ("/api/install/remove", ["small"], "Unknown model"),
             ("/api/install/remove", "typhoon", "This model cannot be deleted"),

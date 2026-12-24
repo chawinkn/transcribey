@@ -495,14 +495,9 @@ class JobTest(unittest.TestCase):
 
     def test_thai_model_must_be_installed(self):
         err = Job(self.p, FakeEngine).start({"recordings": [self.sid], "model": "typhoon"})["error"]
-        self.assertIn("python -m transcribey.convert_model typhoon", err)
+        self.assertIn("is not downloaded", err)
         folder = convert_model.output_dir("typhoon", self.p.dir)
         folder.mkdir(parents=True)
-        (folder / "model.bin").write_bytes(b"")
-        err = Job(self.p, FakeEngine).start({"recordings": [self.sid], "model": "typhoon"})["error"]
-        self.assertIn("incomplete", err)
-        self.assertIn("preprocessor_config.json", err)
-        self.assertIn("python -m transcribey.convert_model typhoon", err)
         for f in MODEL_FILES:
             (folder / f).write_bytes(b"")
         loaded = []

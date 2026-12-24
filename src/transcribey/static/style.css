@@ -1053,6 +1053,10 @@ textarea {
   color: var(--bad);
   overflow-wrap: anywhere;
 }
+.mmore a {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .rowhint.split {
   display: flex;
   flex-wrap: wrap;

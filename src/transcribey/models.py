@@ -17,30 +17,76 @@ MODELS = [
         "title": "OpenThai 2.1",
         "note": "Thai, and writes English words in English. Most accurate for Thai.",
         "quality": "Excellent",
-        "size": 1_620_000_000,
         "slow": True,
         "repo": "iapp/OpenThai2.1-ASR-Offline-20261212",
-        "source": None,
+        "terms": {
+            "text": (
+                "Free for commercial use only if your group earns USD 10 million a year or less."
+            ),
+            "url": "https://huggingface.co/chawinkn/thai-whisper-turbo-ct2/blob/main/LICENSE",
+        },
+        "source": _source(
+            "chawinkn/thai-whisper-turbo-ct2",
+            "a609641deb3f86f26576a5feb9a5fcdd72821060",
+            """
+    15addcf5cd86cc603d919446b9d67e0b64a460657b45cd017fd6faf61e72604a  13428  LICENSE
+    62b5c8e3c34973958134f9bcddbf2bce324fe4c5633a6b7f516b212311940b5a  3413  NOTICE
+    e4a880c46c1fe958c51c7de30a5f42578415c2acf107e122adec08b6cb121581  1468  config.json
+    fa5bf0efbbf577cba707e8861500b5806d18c34074c9935568ace5ae4c1f888f  1617884929  model.bin
+    02051956d42fbab481cba9b17d28c2019c5e15cefde01699a0253e75a130d648  316  preprocessor_config.json
+    5c1bf30c9e716e1477bedef846b01be0013daecb89e9e3ef7ab89b23c178df1b  3930645  tokenizer.json
+    c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1  1068114  vocabulary.json
+            """,
+        ),
     },
     {
         "name": "typhoon",
         "title": "Typhoon Large v3",
-        "note": "Thai only. Slow on graphics cards with 6 GB.",
+        "note": (
+            "Thai only. Slow on graphics cards with 6 GB. "
+            "Downloads 6.2 GB, then converts it on this computer."
+        ),
         "quality": "Good",
-        "size": 3_090_000_000,
+        "size": 3_092_284_945,  # converted; the download is bigger
         "slow": True,
         "repo": "typhoon-ai/typhoon-whisper-large-v3",
-        "source": None,
+        "convert": True,
+        "terms": {
+            "text": "By downloading, you accept the terms of its publisher.",
+            "url": "https://opentyphoon.ai/tac",
+        },
+        "source": _source(
+            "typhoon-ai/typhoon-whisper-large-v3",
+            "748e8a418697d5920e62bced10590072dce90da5",
+            """
+    f981dd6576ca8173526d62b24adb0f6876d373ff7f303074bc91183bcdefd765  1233  config.json
+    77f60c25bef4e2222c512db8b552eb83cd357dbfa6bc70570b3097f3401eedb4  3040  generation_config.json
+    a3367c3cf8e03b4ffe44bf87344aa3a6de76b0f49e68bd716f58c6e466173443  4993448880  model-00001-of-00002.safetensors
+    0298e1257b3766b3a9a11bcaa13c778b755410f874ebadcf660aaf4f28b2ebed  1180663192  model-00002-of-00002.safetensors
+    654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499  357  preprocessor_config.json
+    5c1bf30c9e716e1477bedef846b01be0013daecb89e9e3ef7ab89b23c178df1b  3930645  tokenizer.json
+            """,  # noqa: E501
+        ),
     },
     {
         "name": "pathumma",
         "title": "Pathumma Large v3",
         "note": "Thai only. Tuned for noisy audio.",
         "quality": "Good",
-        "size": 3_090_000_000,
         "slow": True,
         "repo": "PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned",
-        "source": None,
+        "source": _source(
+            "chawinkn/pathumma-large-v3-noise-ct2",
+            "5e7effab3149ea854add8826d4d648f30109f319",
+            """
+    cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  11358  LICENSE
+    dbea55c449d5b59a198045b82e8e1228a76557905d704cf5e3b1d884c35e09f7  2457  config.json
+    e1076ed6e8582d5137fa3170891bb6281ca497bd917dce354e7a9efa0c0933e7  3087286797  model.bin
+    02051956d42fbab481cba9b17d28c2019c5e15cefde01699a0253e75a130d648  316  preprocessor_config.json
+    095e97557a6e63dda81d6d4e36ed2e3f4493ad2747358e3cd2246aa164bc4da8  3930826  tokenizer.json
+    dfd89a06a3701e0e2f856803d8e6714bbe82c68eff4c272ea67d8c2d3baa6690  1068125  vocabulary.json
+            """,
+        ),
     },
     {
         "name": "large-v3",
@@ -114,9 +160,14 @@ MODELS = [
         ),
     },
 ]
-for _model in MODELS:
-    if _model["source"]:
-        _model["size"] = sum(size for size, _ in _model["source"]["files"].values())
+
+
+def download_size(model):
+    return sum(size for size, _ in model["source"]["files"].values())
+
+
+for _model in MODELS:  # a size already there is that of a converted model
+    _model.setdefault("size", download_size(_model))
 MODEL_INFO = {m["name"]: m for m in MODELS}
 THAI_MODELS = {m["name"]: m["repo"] for m in MODELS if "repo" in m}
 MODEL_FILES = (
@@ -134,8 +185,8 @@ def model_dir(data_dir, name):
 def folder_state(data_dir, name):
     """("installed" | "incomplete" | "missing", the files that are missing) of the model's folder
     in the data folder."""
-    source = MODEL_INFO[name]["source"]
-    files = tuple(source["files"]) if source else MODEL_FILES
+    # a Thai folder made by convert_model or convert_weights holds only what faster-whisper reads
+    files = MODEL_FILES if name in THAI_MODELS else tuple(MODEL_INFO[name]["source"]["files"])
     missing = [f for f in files if not (model_dir(data_dir, name) / f).exists()]
     state = (
         "installed" if not missing else "missing" if len(missing) == len(files) else "incomplete"
@@ -185,9 +236,7 @@ def model_catalog(data_dir):
             slow=bool(m.get("slow")),
             state=model_state(data_dir, m["name"]),
             removable=removable(data_dir, m["name"]),
-            downloadable=m["source"] is not None,
         )
-        if m.get("default"):
-            entry["default"] = m["default"]
+        entry.update({k: m[k] for k in ("default", "terms") if k in m})
         out.append(entry)
     return out
