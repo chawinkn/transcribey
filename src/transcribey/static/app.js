@@ -419,6 +419,19 @@
       if (m.thai) h.push("Made for Thai, so set Language to Thai.");
     }
     $("#modelHint").textContent = h.join("");
+    updatePromptHint();
+  }
+  function updatePromptHint() {
+    const m = customModel() ? null : models().find((x) => x.name === chosen()),
+      max = m?.vocabulary_max;
+    let text = "";
+    if (max !== undefined && $("#prompt").value.trim().length > max)
+      text =
+        max === 0
+          ? `${m.title} does not use this list, because names and terms garble its text.`
+          : `${m.title} uses only the first ${max} characters of this list, because a longer list garbles the text. Put the most important terms first.`;
+    // a status region reads its text again every time it is set
+    if ($("#promptHint").textContent !== text) $("#promptHint").textContent = text;
   }
   // not refresh(): a download can finish while the user types in a name or a line
   async function refreshEnv() {
@@ -474,6 +487,7 @@
     if (document.visibilityState === "visible" && S.env.models) syncInstalls();
   });
   $("#custom").oninput = renderInstalls;
+  $("#prompt").oninput = updatePromptHint;
 
   $("#pick").onclick = () => $("#file").click();
   $("#file").onchange = (e) => {

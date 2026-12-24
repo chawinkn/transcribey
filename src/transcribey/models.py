@@ -19,6 +19,8 @@ MODELS = [
         "quality": "Excellent",
         "slow": True,
         "repo": "iapp/OpenThai2.1-ASR-Offline-20261212",
+        # characters of vocabulary the model takes before it garbles its text
+        "vocabulary_max": 100,
         "terms": {
             "text": (
                 "Free for commercial use only if your group earns USD 10 million a year or less."
@@ -47,6 +49,7 @@ MODELS = [
         "size": 3_092_284_945,  # converted; the download is bigger
         "slow": True,
         "repo": "typhoon-ai/typhoon-whisper-large-v3",
+        "vocabulary_max": 0,
         "convert": True,
         "terms": {
             "text": (
@@ -75,6 +78,7 @@ MODELS = [
         "quality": "Good",
         "slow": True,
         "repo": "PogusTheWhisper/Pathumma-whisper-th-large-v3-natural-noise-finetuned",
+        "vocabulary_max": 100,
         "source": _source(
             "chawinkn/pathumma-large-v3-noise-ct2",
             "5e7effab3149ea854add8826d4d648f30109f319",
@@ -237,6 +241,6 @@ def model_catalog(data_dir):
             state=model_state(data_dir, m["name"]),
             removable=removable(data_dir, m["name"]),
         )
-        entry.update({k: m[k] for k in ("default", "terms") if k in m})
+        entry.update({k: m[k] for k in ("default", "terms", "vocabulary_max") if k in m})
         out.append(entry)
     return out

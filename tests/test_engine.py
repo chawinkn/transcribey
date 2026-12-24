@@ -11,7 +11,7 @@ from unittest import mock
 from helpers import IsolatedEngine
 
 from transcribey import models
-from transcribey.models import MODEL_FILES, THAI_MODELS, model_catalog
+from transcribey.models import MODEL_FILES, MODEL_INFO, THAI_MODELS, model_catalog
 from transcribey.transcribe import (
     CLIP_PAD,
     DECODE,
@@ -47,6 +47,10 @@ class ModelCatalogTest(unittest.TestCase):
             },
         )
         self.assertEqual({n for n, m in catalog.items() if "terms" in m}, {"openthai", "typhoon"})
+        self.assertEqual(
+            {n: m["vocabulary_max"] for n, m in catalog.items() if "vocabulary_max" in m},
+            {"openthai": 100, "typhoon": 0, "pathumma": 100},
+        )
         self.assertEqual(
             {n for n, m in catalog.items() if m["slow"]},
             {"medium", "large-v3-turbo", "large-v3", "openthai", "typhoon", "pathumma"},
@@ -200,9 +204,27 @@ class WhisperEngineTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"faster_whisper": library}):
             thai = Engine("/data/models/openthai", True, lambda **kw: None)
             segs = list(thai.transcribe("a.wav", "th", "names", (10, 20))[1])
-            Engine("m", True, lambda **kw: None).transcribe("a.wav", "th", "names")
+            general = Engine("m", True, lambda **kw: None)
+            general.transcribe("a.wav", "th", "names")
 
-        self.assertEqual((len(batched), len(plain)), (1, 1))
+            limit = MODEL_INFO["openthai"]["vocabulary_max"]
+            terms = [f"term-{i:04}" for i in range(30)]
+            # n terms of 9 characters and their separators take 11n - 2 characters
+            long, fits = ", ".join(terms), ", ".join(terms[: (limit + 2) // 11])
+            exact = "a" * (limit - 6) + ", bbbb"
+            for prompt in (long, fits, exact, exact + ", cccc", "x" * (limit + 50)):
+                thai.transcribe("a.wav", "th", prompt)
+            general.transcribe("a.wav", "th", long)
+            Engine("/data/models/typhoon", True, lambda **kw: None).transcribe(
+                "a.wav", "th", "term-a"
+            )
+
+        self.assertEqual((len(batched), len(plain)), (7, 2))
+        self.assertEqual(
+            [got["hotwords"] for _, got in batched[1:]],
+            [fits, fits, exact, exact, "x" * limit, None],
+        )
+        self.assertEqual(plain[1]["hotwords"], long)
         model, kw = batched[0]
         self.assertIs(model, thai._model)
         self.assertEqual(
@@ -212,8 +234,7 @@ class WhisperEngineTest(unittest.TestCase):
         for got in (kw, plain[0]):
             self.assertEqual({k: got[k] for k in DECODE}, DECODE)
             self.assertEqual((got["language"], got["hotwords"]), ("th", "names"))
-        self.assertNotIn("initial_prompt", kw)
-        self.assertEqual(plain[0]["initial_prompt"], "names")
+            self.assertNotIn("initial_prompt", got)
         self.assertNotIn("chunk_length", plain[0])
         self.assertNotIn("batch_size", plain[0])
         self.assertEqual((segs[0]["start"], segs[0]["words"][0]["end"]), (9.5, 10.0))
