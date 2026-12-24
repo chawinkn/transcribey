@@ -12,6 +12,7 @@ from helpers import IsolatedEngine
 from transcribey.transcribe import (
     CLIP_PAD,
     MODEL_FILES,
+    THAI_MODELS,
     EngineCrashed,
     WhisperEngine,
     model_catalog,
@@ -30,25 +31,33 @@ class ModelCatalogTest(unittest.TestCase):
         self.assertEqual(list(catalog)[:4], ["small", "medium", "large-v3-turbo", "large-v3"])
         self.assertEqual(
             {n: (m["thai"], m.get("state")) for n, m in catalog.items() if m["thai"]},
-            {"typhoon": (True, "installed"), "pathumma": (True, "incomplete")},
+            {
+                "openthai": (True, "missing"),
+                "typhoon": (True, "installed"),
+                "pathumma": (True, "incomplete"),
+            },
         )
         self.assertNotIn("state", catalog["large-v3"])
         self.assertEqual(
             {n for n, m in catalog.items() if m["slow"]},
-            {"medium", "large-v3-turbo", "large-v3", "typhoon", "pathumma"},
+            {"medium", "large-v3-turbo", "large-v3", "openthai", "typhoon", "pathumma"},
         )
         self.assertEqual(
             {m["default"]: n for n, m in catalog.items() if m.get("default")},
             {"cpu": "small", "gpu": "large-v3"},
         )
         self.assertTrue(all(m["label"] for m in catalog.values()))
+        self.assertEqual(sum("Thai, most accurate" in m["label"] for m in catalog.values()), 1)
 
     def test_missing_thai_model(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(
                 {m["name"]: m.get("state") for m in model_catalog(d) if m["thai"]},
-                {"typhoon": "missing", "pathumma": "missing"},
+                {"openthai": "missing", "typhoon": "missing", "pathumma": "missing"},
             )
+
+    def test_openthai_repo(self):
+        self.assertEqual(THAI_MODELS["openthai"], "iapp/OpenThai2.1-ASR-Offline-20261212")
 
 
 class WhisperEngineTest(unittest.TestCase):

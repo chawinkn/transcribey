@@ -156,6 +156,61 @@ def missed_stretches(speech, spans):
     return out
 
 
+# Some models time a word piece with start == end, which would overlap nothing.
+MIN_SPAN = 0.02
+
+
+def overlap(a, b, c, d):
+    return max(0.0, min(max(b, a + MIN_SPAN), max(d, c + MIN_SPAN)) - max(a, c))
+
+
+def speaker_for(start, end, turns, previous=None):
+    """Who of the turns [start, end, who] overlaps the interval the longest. With no overlap:
+    previous if given, else who of the nearest turn. turns must not be empty when previous is
+    None."""
+    total = {}
+    for a, b, who in turns:
+        o = overlap(start, end, a, b)
+        if o > 0:
+            total[who] = total.get(who, 0.0) + o
+    if total:
+        return max(total, key=total.get)
+    if previous is not None:
+        return previous
+    return min(turns, key=lambda t: max(t[0] - end, start - t[1]))[2]
+
+
+def _numbers(*xs):
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in xs)
+
+
+def _migrate(d):
+    """A project saved as one object per file (no "recordings"): each becomes a Recording with the
+    same id, and a Speaker of the same name who says all its Lines."""
+    seq = d.get("seq", len(d["lines"]))
+    recordings, speakers, by = [], [], {}
+    for old in d["speakers"]:
+        seq += 1
+        by[old["id"]] = pid = f"p{seq}"
+        speakers.append({"id": pid, "name": old["name"]})
+        recordings.append({**old, "split": False, "speaker": pid})
+    lines = [{**ln, "rec": ln["spk"], "spk": by.get(ln["spk"], ln["spk"])} for ln in d["lines"]]
+    return {"recordings": recordings, "speakers": speakers, "lines": lines, "seq": seq}
+
+
+# The temporary audio copy speaker splitting writes into <data>/diarizer/.
+SPLIT_PREFIX = "split-"
+
+
+def remove_split_audio(data_dir):
+    """Delete the audio copies an interrupted speaker split left behind."""
+    for f in (Path(data_dir) / "diarizer").glob(SPLIT_PREFIX + "*.wav"):
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:
+            pass  # a locked or odd file must not stop startup or Start over
+
+
 def speaker_name_from(filename):
     stem = Path(filename).stem
     return re.sub(r"^\d+[-_ ]+", "", stem) or stem  # Craig names files "1-name.flac"
@@ -182,14 +237,20 @@ class Project:
     def __init__(self, data_dir):
         self.dir = Path(data_dir)
         self._lock = threading.RLock()
-        self._p = {"speakers": [], "lines": [], "seq": 0}
+        self._p = {"recordings": [], "speakers": [], "lines": [], "seq": 0}
+        self._backup_due = False
         try:
             d = json.loads((self.dir / "project.json").read_text(encoding="utf-8"))
-            self._p["speakers"], self._p["lines"], self._p["seq"] = (
-                d["speakers"],
-                d["lines"],
-                d.get("seq", len(d["lines"])),
-            )
+            if "recordings" not in d:
+                self._p = _migrate(d)
+                self._backup_due = True
+            else:
+                self._p = {
+                    "recordings": d["recordings"],
+                    "speakers": d["speakers"],
+                    "lines": d["lines"],
+                    "seq": d.get("seq", len(d["lines"])),
+                }
         except FileNotFoundError:
             pass
         except Exception as e:
@@ -198,6 +259,13 @@ class Project:
     def _save(self):
         self.dir.mkdir(parents=True, exist_ok=True)
         f = self.dir / "project.json"
+        if self._backup_due:
+            backup = self.dir / "project.v1.json"
+            if not backup.exists():
+                part = self.dir / "project.v1.tmp"
+                shutil.copyfile(f, part)
+                os.replace(part, backup)
+            self._backup_due = False
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._p, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, f)
@@ -206,47 +274,130 @@ class Project:
         self._p["seq"] += 1
         return f"{prefix}{self._p['seq']}"
 
-    def _speaker(self, sid):
-        return next((s for s in self._p["speakers"] if s["id"] == sid), None)
+    def _speaker(self, pid):
+        return next((s for s in self._p["speakers"] if s["id"] == pid), None)
+
+    def _recording(self, rid):
+        return next((r for r in self._p["recordings"] if r["id"] == rid), None)
 
     def _line(self, line_id):
         return next((ln for ln in self._p["lines"] if ln["id"] == line_id), None)
 
+    def _lines_of(self, rid):
+        return [ln for ln in self._p["lines"] if ln["rec"] == rid]
+
+    def _add_speaker(self, name):
+        pid = self._new_id("p")
+        self._p["speakers"].append({"id": pid, "name": name})
+        return pid
+
+    def _free_name(self, base, own=None):
+        """base, else "base (2)" and so on: a name no Speaker but own has."""
+        taken = {s["name"] for s in self._p["speakers"] if s["id"] != own}
+        name, n = base, 2
+        while name in taken:
+            name, n = f"{base} ({n})", n + 1
+        return name
+
+    def _numbered_speaker(self):
+        taken, n = {s["name"] for s in self._p["speakers"]}, 1
+        while f"Speaker {n}" in taken:
+            n += 1
+        return self._add_speaker(f"Speaker {n}")
+
+    def _prune(self, keep=()):
+        """Drop every Speaker who says no Line and is no Recording's speaker."""
+        used = {ln["spk"] for ln in self._p["lines"]} | set(keep)
+        used |= {r.get("speaker") for r in self._p["recordings"]}
+        self._p["speakers"] = [s for s in self._p["speakers"] if s["id"] in used]
+
+    def _split_turns(self, rec):
+        return (rec.get("turns") or []) if rec["split"] else []
+
+    def _move_turns(self, rec, start, end, source, into):
+        """Inside [start, end], what the turns gave source belongs to into."""
+        if not rec.get("turns"):
+            return
+        turns = [[start, end, into]]
+        for a, b, who in rec["turns"]:
+            if who != source or b <= start or a >= end:
+                turns.append([a, b, who])
+                continue
+            if a < start:
+                turns.append([a, start, who])
+            if b > end:
+                turns.append([end, b, who])
+        rec["turns"] = sorted(turns, key=lambda t: t[0])
+
+    def _choose_speaker(self, rec, start, end, lines):
+        """The Speaker for a stretch of a Recording: by its stored turns, else its one speaker,
+        else whoever says the nearest of lines, else a new one. Turns of a Speaker who is gone
+        pass to one new Speaker, never to another person."""
+        turns = self._split_turns(rec)
+        if turns:
+            pid = speaker_for(start, end, turns)
+            if not self._speaker(pid):
+                gone, pid = pid, self._numbered_speaker()
+                for turn in turns:
+                    if turn[2] == gone:
+                        turn[2] = pid
+            return pid
+        if rec.get("speaker"):
+            return rec["speaker"]
+        if lines:
+            return min(lines, key=lambda ln: max(ln["start"] - end, start - ln["end"]))["spk"]
+        return self._numbered_speaker()
+
     def _sorted_lines(self):
-        order = {s["id"]: i for i, s in enumerate(self._p["speakers"])}
-        return sorted(self._p["lines"], key=lambda ln: (ln["start"], order.get(ln["spk"], 0)))
+        order = {r["id"]: i for i, r in enumerate(self._p["recordings"])}
+        return sorted(self._p["lines"], key=lambda ln: (ln["start"], order.get(ln["rec"], 0)))
 
     def state(self):
-        """Each Line carries its review flags; a Speaker is "touched" when a Line of theirs was
-        reviewed, edited or deleted since the model wrote it, and has its Missed speech
-        stretches."""
+        """Each Line carries its review flags; a Recording is "touched" when a Line of it was
+        reviewed, edited, deleted or moved to another Speaker since the model wrote it, and has
+        its Missed speech stretches."""
         with self._lock:
-            st = copy.deepcopy({"speakers": self._p["speakers"], "lines": self._sorted_lines()})
+            st = copy.deepcopy(
+                {
+                    "recordings": self._p["recordings"],
+                    "speakers": self._p["speakers"],
+                    "lines": self._sorted_lines(),
+                }
+            )
         for ln in st["lines"]:
             ln.update(review_flags(ln))
-        touched = {ln["spk"] for ln in st["lines"] if ln["ok"] or ln["edited"]}
-        for sp in st["speakers"]:
-            sp["touched"] = sp["id"] in touched or bool(sp.pop("deleted_by_hand", False))
-            gone = sp.get("dismissed") or []
-            sp["missed"] = [
+        touched = {ln["rec"] for ln in st["lines"] if ln["ok"] or ln["edited"]}
+        for rec in st["recordings"]:
+            rec.pop("turns", None)
+            by_hand = [rec.pop(k, False) for k in ("deleted_by_hand", "moved_by_hand")]
+            rec["touched"] = rec["id"] in touched or any(by_hand)
+            gone = rec.get("dismissed") or []
+            rec["missed"] = [
                 m
                 for m in missed_stretches(
-                    sp.get("speech") or [],
-                    [(ln["start"], ln["end"]) for ln in st["lines"] if ln["spk"] == sp["id"]],
+                    rec.get("speech") or [],
+                    [(ln["start"], ln["end"]) for ln in st["lines"] if ln["rec"] == rec["id"]],
                 )
                 if not any(a <= (m["start"] + m["end"]) / 2 <= b for a, b in gone)
             ]
         return st
 
-    def speaker(self, sid):
+    def recording(self, rid):
         with self._lock:
-            return copy.deepcopy(self._speaker(sid))
+            return copy.deepcopy(self._recording(rid))
 
-    def audio(self, sid):
+    def turns(self, rid):
+        """The stored [start, end, Speaker id] turns of a split Recording's last run. A Speaker
+        in them may be gone."""
         with self._lock:
-            sp = self._speaker(sid)
-            path = self.dir / "audio" / sp["file"] if sp else None
-            mime = MIME.get(sp.get("ext", ""), "application/octet-stream") if sp else None
+            rec = self._recording(rid)
+            return copy.deepcopy(self._split_turns(rec)) if rec else []
+
+    def audio(self, rid):
+        with self._lock:
+            rec = self._recording(rid)
+            path = self.dir / "audio" / rec["file"] if rec else None
+            mime = MIME.get(rec.get("ext", ""), "application/octet-stream") if rec else None
         return (path, mime) if path and path.exists() else None
 
     def export(self, kind):
@@ -334,10 +485,11 @@ class Project:
         duration = probe_duration(dest)
         with self._lock:
             base = name = speaker_name_from(original_name)
-            taken, n = {s["name"] for s in self._p["speakers"]}, 2
+            taken = {x["name"] for x in self._p["recordings"] + self._p["speakers"]}
+            n = 2
             while name in taken:
                 name, n = f"{base} ({n})", n + 1
-            self._p["speakers"].append(
+            self._p["recordings"].append(
                 {
                     "id": sid,
                     "name": name,
@@ -345,6 +497,8 @@ class Project:
                     "ext": dest.suffix.lower(),
                     "duration": duration,
                     "source": original_name,
+                    "split": False,
+                    "speaker": self._add_speaker(name),
                 }
             )
             self._save()
@@ -353,6 +507,7 @@ class Project:
     def edit_lines(self, updates):
         with self._lock:
             by = {ln["id"]: ln for ln in self._p["lines"]}
+            new = None
             for u in updates:
                 ln = by.get(u.get("id"))
                 if not ln:
@@ -364,55 +519,56 @@ class Project:
                 for k in ("start", "end"):
                     if isinstance(u.get(k), (int, float)) and u[k] >= 0:
                         ln[k] = round(float(u[k]), 2)
+                pid = u.get("spk")
+                if pid == "new":
+                    pid = new = new or self._numbered_speaker()
+                if self._speaker(pid) and pid != ln["spk"]:
+                    rec = self._recording(ln["rec"])
+                    if rec:
+                        rec["moved_by_hand"] = True
+                        self._move_turns(rec, ln["start"], ln["end"], ln["spk"], pid)
+                    ln["spk"] = pid
+            self._prune()
             self._save()
+
+    def _blank_line(self, rid, pid, start, end):
+        line = {
+            "id": self._new_id("l"),
+            "rec": rid,
+            "spk": pid,
+            "start": start,
+            "end": end,
+            "text": "",
+            "orig": "",
+            "conf": None,
+            "ok": False,
+        }
+        self._p["lines"].append(line)
+        self._save()
+        return dict(line)
 
     def add_line_after(self, line_id):
         with self._lock:
             after = self._line(line_id)
             if not after:
                 return None
-            line = {
-                "id": self._new_id("l"),
-                "spk": after["spk"],
-                "start": after["end"],
-                "end": round(after["end"] + 2, 2),
-                "text": "",
-                "orig": "",
-                "conf": None,
-                "ok": False,
-            }
-            self._p["lines"].append(line)
-            self._save()
-            return dict(line)
-
-    def add_line_at(self, sid, start, end):
-        with self._lock:
-            nums = all(
-                isinstance(x, (int, float)) and not isinstance(x, bool) for x in (start, end)
+            return self._blank_line(
+                after["rec"], after["spk"], after["end"], round(after["end"] + 2, 2)
             )
-            if not self._speaker(sid) or not nums or not 0 <= start < end:
-                return None
-            line = {
-                "id": self._new_id("l"),
-                "spk": sid,
-                "start": round(float(start), 2),
-                "end": round(float(end), 2),
-                "text": "",
-                "orig": "",
-                "conf": None,
-                "ok": False,
-            }
-            self._p["lines"].append(line)
-            self._save()
-            return dict(line)
 
-    def dismiss_missed(self, sid, start, end):
+    def add_line_at(self, rid, start, end):
         with self._lock:
-            sp = self._speaker(sid)
-            if sp and all(
-                isinstance(x, (int, float)) and not isinstance(x, bool) for x in (start, end)
-            ):
-                sp.setdefault("dismissed", []).append([start, end])
+            rec = self._recording(rid)
+            if not rec or not _numbers(start, end) or not 0 <= start < end:
+                return None
+            pid = self._choose_speaker(rec, start, end, self._lines_of(rid))
+            return self._blank_line(rid, pid, round(float(start), 2), round(float(end), 2))
+
+    def dismiss_missed(self, rid, start, end):
+        with self._lock:
+            rec = self._recording(rid)
+            if rec and _numbers(start, end):
+                rec.setdefault("dismissed", []).append([start, end])
                 self._save()
 
     def delete_line(self, line_id):
@@ -421,69 +577,195 @@ class Project:
             if not line:
                 return
             self._p["lines"].remove(line)
-            sp = self._speaker(line["spk"])
-            if sp and line.get("orig"):
-                sp["deleted_by_hand"] = True
-            if sp and not any(ln["spk"] == sp["id"] for ln in self._p["lines"]):
-                sp.pop("run", None)
+            rec = self._recording(line["rec"])
+            if rec and line.get("orig"):
+                rec["deleted_by_hand"] = True
+            if rec and not self._lines_of(rec["id"]):
+                rec.pop("run", None)
+            self._prune()
             self._save()
 
-    def rename_speaker(self, sid, name):
+    def rename_speaker(self, pid, name):
         with self._lock:
-            sp = self._speaker(sid)
+            sp = self._speaker(pid)
             if sp and isinstance(name, str) and name.strip():
                 sp["name"] = name.strip()
                 self._save()
 
-    def remove_speaker(self, sid):
+    def merge_speakers(self, source, into):
+        """Every Line, Recording and stored turn of source moves to into; source disappears."""
         with self._lock:
-            sp = self._speaker(sid)
-            if not sp:
+            if source == into or not self._speaker(source) or not self._speaker(into):
                 return
-            self._p["speakers"] = [s for s in self._p["speakers"] if s["id"] != sid]
-            self._p["lines"] = [ln for ln in self._p["lines"] if ln["spk"] != sid]
+            for ln in self._p["lines"]:
+                if ln["spk"] == source:
+                    ln["spk"] = into
+                    rec = self._recording(ln["rec"])
+                    if rec and "turns" in rec:
+                        rec["moved_by_hand"] = True
+            for rec in self._p["recordings"]:
+                if rec.get("speaker") == source:
+                    rec["speaker"] = into
+                for turn in rec.get("turns") or []:
+                    if turn[2] == source:
+                        turn[2] = into
+            self._prune()
             self._save()
-        (self.dir / "audio" / sp["file"]).unlink(missing_ok=True)
 
-    def replace_lines(self, sid, segments, duration=None, run=None, speech=None):
+    def update_recording(self, rid, **changes):
+        """Change only the keys given: name, split, speaker (only when not split; "new" makes one
+        named after the Recording). Lines keep their Speaker when split changes, until the next
+        run."""
         with self._lock:
-            sp = self._speaker(sid)
-            if not sp:
+            rec = self._recording(rid)
+            if not rec:
+                return
+            name = changes.get("name")
+            if isinstance(name, str) and name.strip():
+                self._rename_recording(rec, name.strip())
+            pid = changes.get("speaker")
+            split = changes.get("split")
+            if isinstance(split, bool) and split != rec["split"]:
+                rec["split"] = split
+                rec["speaker"] = None if split or pid == "new" else self._one_speaker_of(rec)
+            new = pid == "new" and not rec["split"]
+            if new:
+                pid = self._add_speaker("")
+            if not rec["split"] and self._speaker(pid):
+                rec["speaker"] = pid
+                for ln in self._lines_of(rid):
+                    ln["spk"] = pid
+                for turn in rec.get("turns") or []:
+                    turn[2] = pid
+            self._prune()
+            if new:
+                self._speaker(pid)["name"] = self._free_name(rec["name"], pid)
+            self._save()
+
+    def _one_speaker_of(self, rec):
+        """The Speaker who says all the Recording's Lines, else a new one named after it."""
+        said_by = {ln["spk"] for ln in self._lines_of(rec["id"])}
+        if len(said_by) == 1:
+            return said_by.pop()
+        return self._add_speaker(self._free_name(rec["name"]))
+
+    def _rename_recording(self, rec, name):
+        sp = self._speaker(rec.get("speaker"))
+        if (
+            sp
+            and sp["name"] == rec["name"]
+            and not any(
+                r is not rec and r.get("speaker") == sp["id"] for r in self._p["recordings"]
+            )
+            and not any(ln["spk"] == sp["id"] and ln["rec"] != rec["id"] for ln in self._p["lines"])
+        ):
+            sp["name"] = self._free_name(name, sp["id"])
+        rec["name"] = name
+
+    def remove_recording(self, rid):
+        with self._lock:
+            rec = self._recording(rid)
+            if not rec:
+                return
+            self._p["recordings"] = [r for r in self._p["recordings"] if r["id"] != rid]
+            self._p["lines"] = [ln for ln in self._p["lines"] if ln["rec"] != rid]
+            self._prune()
+            self._save()
+        (self.dir / "audio" / rec["file"]).unlink(missing_ok=True)
+
+    def replace_lines(self, rid, segments, duration=None, run=None, speech=None, turns=None):
+        """The full run of a Recording. turns is None for a Recording that is one person; else
+        [start, end, cluster] from the split run, and each segment carries its cluster in
+        "who"."""
+        with self._lock:
+            rec = self._recording(rid)
+            if not rec:
                 return
             if duration is not None:
-                sp["duration"] = duration
+                rec["duration"] = duration
             if run is not None:
-                sp["run"] = run
+                rec["run"] = run
             if speech is not None:
-                sp["speech"] = speech
-            sp.pop("deleted_by_hand", None)
-            sp.pop("dismissed", None)
-            self._p["lines"] = [ln for ln in self._p["lines"] if ln["spk"] != sid]
-            self._add_lines(sid, segments)
+                rec["speech"] = speech
+            rec.pop("deleted_by_hand", None)
+            rec.pop("moved_by_hand", None)
+            rec.pop("dismissed", None)
+            old = self._lines_of(rid)
+            self._p["lines"] = [ln for ln in self._p["lines"] if ln["rec"] != rid]
+            if turns is None:
+                rec.pop("turns", None)
+                pid = rec.get("speaker") or self._numbered_speaker() if segments else None
+                self._add_lines(rid, segments, lambda s: pid)
+            else:
+                previous = old if "turns" in rec else []
+                by = self._map_clusters(segments, turns, previous)
+                self._add_lines(rid, segments, lambda s: by[s.get("who", 0)])
+                rec["turns"] = [[a, b, by[who]] for a, b, who in turns if who in by]
+            self._prune()
             self._save()
 
-    def replace_stretch(self, sid, start, end, segments):
-        """Swap this Speaker's Lines whose midpoint is in [start, end] for the new ones whose
-        midpoint is too; everything else, and the Speaker's run, speech and dismissed stretches,
-        stays."""
+    def _map_clusters(self, segments, turns, previous):
+        """{cluster: Speaker id} for the clusters that say a segment: the Speakers of the previous
+        Lines, one to one by largest overlap in time, so typed names survive; else new ones."""
+        clusters = list(dict.fromkeys(s.get("who", 0) for s in segments))
+        known = {s["id"] for s in self._p["speakers"]}
+        scores = []
+        for c in clusters:
+            spans = [(a, b) for a, b, who in turns if who == c] or [
+                (s["start"], s["end"]) for s in segments if s.get("who", 0) == c
+            ]
+            total = {}
+            for ln in previous:
+                o = sum(overlap(a, b, ln["start"], ln["end"]) for a, b in spans)
+                if o > 0 and ln["spk"] in known:
+                    total[ln["spk"]] = total.get(ln["spk"], 0.0) + o
+            scores += [(o, c, pid) for pid, o in total.items()]
+        by = {}
+        for _, c, pid in sorted(scores, key=lambda x: -x[0]):
+            if c not in by and pid not in by.values():
+                by[c] = pid
+        self._prune(keep=by.values())
+        for c in clusters:
+            if c not in by:
+                by[c] = self._numbered_speaker()
+        return by
+
+    def replace_stretch(self, rid, start, end, segments):
+        """Swap this Recording's Lines whose midpoint is in [start, end] for the new ones whose
+        midpoint is too; everything else, and the Recording's run, speech and dismissed stretches,
+        stays. A segment's "who" is a Speaker id, from the stored turns."""
 
         def inside(ln):
             return start <= (ln["start"] + ln["end"]) / 2 <= end
 
         with self._lock:
-            if not self._speaker(sid):
+            rec = self._recording(rid)
+            if not rec:
                 return
-            self._p["lines"] = [ln for ln in self._p["lines"] if ln["spk"] != sid or not inside(ln)]
-            self._add_lines(sid, [s for s in segments if inside(s)])
+            old = self._lines_of(rid)
+            self._p["lines"] = [ln for ln in self._p["lines"] if ln["rec"] != rid or not inside(ln)]
+
+            def speaker_of(s):
+                if self._speaker(s.get("who")):
+                    return s["who"]
+                pid = self._choose_speaker(rec, s["start"], s["end"], old)
+                if not old:  # the rest of the part stays with the same Speaker
+                    old.append({**s, "spk": pid})
+                return pid
+
+            self._add_lines(rid, [s for s in segments if inside(s)], speaker_of)
+            self._prune()
             self._save()
 
-    def _add_lines(self, sid, segments):
+    def _add_lines(self, rid, segments, speaker_of):
         for s in segments:
             conf = s.get("conf")
+            pid = speaker_of(s)
             self._p["lines"].append(
                 {
                     "id": self._new_id("l"),
-                    "spk": sid,
+                    "rec": rid,
+                    "spk": pid,
                     "start": round(float(s["start"]), 2),
                     "end": round(float(s["end"]), 2),
                     "text": s["text"],
@@ -497,17 +779,20 @@ class Project:
                 }
             )
 
-    def set_speech(self, sid, speech):
+    def set_speech(self, rid, speech):
         with self._lock:
-            sp = self._speaker(sid)
-            if sp:
-                sp["speech"] = speech
+            rec = self._recording(rid)
+            if rec:
+                rec["speech"] = speech
                 self._save()
 
     def reset(self):
-        """Forget everything. Only removes our own files (project.json, audio/), not the whole
-        folder."""
+        """Forget everything. Only removes our own files (project.json, its pre-migration backup,
+        audio/), not the whole folder."""
         with self._lock:
-            self._p.update(speakers=[], lines=[], seq=0)
+            self._p.update(recordings=[], speakers=[], lines=[], seq=0)
+            self._backup_due = False
             (self.dir / "project.json").unlink(missing_ok=True)
+            (self.dir / "project.v1.json").unlink(missing_ok=True)
+            remove_split_audio(self.dir)
             shutil.rmtree(self.dir / "audio", ignore_errors=True)

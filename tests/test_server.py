@@ -1,12 +1,18 @@
 import http.client
+import io
+import json
+import signal
+import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from helpers import FakeEngine
+from helpers import FakeEngine, upload, wav
 
-from transcribey import server
+from transcribey import __main__, diarize, server
 from transcribey.project import Project
 from transcribey.transcribe import (
     Job,
@@ -71,6 +77,122 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(
             self.request("POST", "/api/cancel", {"Host": host, "Origin": f"http://{host}"})[0], 200
         )
+
+    def post(self, path, body):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        self.addCleanup(c.close)
+        c.request("POST", path, json.dumps(body))
+        r = c.getresponse()
+        return r.status, json.loads(r.read())
+
+    def state(self):
+        return json.loads(self.request("GET", "/api/state")[2])
+
+    def test_a_recording_in_a_run_cannot_change_split_speaker_or_be_removed(self):
+        p, job = self.srv.project, self.srv.job
+        for name in ("a.wav", "b.wav", "c.wav"):
+            upload(p, name, wav())
+        a, b, c = [r["id"] for r in p.state()["recordings"]]
+        go = threading.Event()
+
+        class Waiting(FakeEngine):
+            def transcribe(self, path, language, prompt, clip=None):
+                go.wait(10)
+                return super().transcribe(path, language, prompt, clip)
+
+        job.engine_cls = Waiting
+        ok, busy = (200, {"ok": True}), (400, {"error": "Stop the transcription first"})
+        for opts in ({}, {"start": 0, "end": 1}, {"check": True}):
+            go.clear()
+            if opts.get("check"):
+                Waiting.voice = lambda self, path: go.wait(10) and []
+            ids = [a] if "start" in opts else [a, b]
+            self.assertEqual(job.start({"recordings": ids, "model": "m", **opts}), {"ok": True})
+            for rid in ids:
+                for change in ({"split": True}, {"speaker": "new"}):
+                    self.assertEqual(self.post("/api/recording", {"id": rid, **change}), busy)
+                self.assertEqual(self.post("/api/recording/remove", {"id": rid}), busy)
+                self.assertEqual(self.post("/api/recording", {"id": rid, "name": "n"}), ok)
+            self.assertEqual(self.post("/api/recording", {"id": c, "split": True}), ok)
+            self.assertEqual(self.post("/api/recording", {"id": c, "split": False}), ok)
+            go.set()
+            job.wait(10)
+        self.assertEqual(self.post("/api/recording/remove", {"id": a}), ok)
+
+    def test_recording_and_speaker_routes(self):
+        p = self.srv.project
+        upload(p, "a.wav", wav()), upload(p, "b.wav", wav())
+        a, b = [r["id"] for r in p.state()["recordings"]]
+        self.assertEqual(self.state()["env"]["diarizer"]["command"], diarize.install_command(p.dir))
+        self.assertIn(self.state()["env"]["diarizer"]["state"], ("missing", "unsupported"))
+        self.assertEqual(self.request("GET", f"/audio/{a}")[0], 200)
+        pa, pb = [s["id"] for s in p.state()["speakers"]]
+        ok = (200, {"ok": True})
+        self.assertEqual(self.post("/api/recording", {"id": a, "name": "Call"}), ok)
+        self.assertEqual(self.post("/api/recording", {"id": b, "speaker": pa}), ok)
+        self.assertEqual(self.state()["recordings"][1]["speaker"], pa)
+        self.assertEqual(self.post("/api/recording", {"id": b, "split": True}), ok)
+        self.assertIsNone(self.state()["recordings"][1]["speaker"])
+        self.assertEqual(self.post("/api/recording", {"id": "nope", "split": True}), ok)
+        self.assertEqual(self.post("/api/recording", {"id": b, "split": False}), ok)
+        new = self.state()["recordings"][1]["speaker"]
+        self.assertNotIn(new, (None, pa, pb))
+        self.assertEqual(self.post("/api/speaker/merge", {"from": new, "into": pa}), ok)
+        self.assertEqual(self.state()["speakers"], [{"id": pa, "name": "Call"}])
+        status, got = self.post("/api/line/add", {"rec": a, "start": 1, "end": 2})
+        self.assertEqual((status, got["line"]["rec"], got["line"]["spk"]), (200, a, pa))
+        self.assertEqual(self.post("/api/line/add", {"rec": "no", "start": 1, "end": 2})[0], 400)
+        self.assertEqual(self.post("/api/missed/dismiss", {"rec": a, "start": 1, "end": 2}), ok)
+        self.assertEqual(self.state()["recordings"][0]["dismissed"], [[1, 2]])
+        self.assertEqual(self.post("/api/recording/remove", {"id": a}), ok)
+        self.assertEqual([r["id"] for r in self.state()["recordings"]], [b])
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        self.addCleanup(c.close)
+        c.request("POST", "/api/speaker/remove", "{}")
+        self.assertEqual(c.getresponse().status, 404)
+
+
+class ShutdownTest(unittest.TestCase):
+    STOPS = [n for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
+
+    def setUp(self):
+        for name in self.STOPS:
+            number = getattr(signal, name)
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+            signal.signal(number, signal.SIG_DFL)
+
+    def test_interrupting_the_server_cancels_the_job_and_waits_for_it(self):
+        for name in self.STOPS[1:]:
+            number = getattr(signal, name)
+            signal.signal(number, signal.SIG_DFL)
+            httpd, job = mock.Mock(), mock.Mock(running=True)
+            httpd.serve_forever.side_effect = lambda n=number: signal.getsignal(n)()
+            with redirect_stdout(io.StringIO()) as out:
+                __main__.serve(httpd, job)
+            job.cancel.assert_called_once_with()
+            job.wait.assert_called_once_with(5)
+            self.assertIn("Bye.", out.getvalue())
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "needs SIGHUP")
+    def test_an_ignored_hangup_stays_ignored(self):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        __main__.serve(mock.Mock(), mock.Mock(running=False))
+        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+
+    def test_starting_the_app_removes_audio_left_by_an_interrupted_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / "diarizer" / "split-left.wav"
+            left.parent.mkdir()
+            left.write_bytes(b"x")
+            with (
+                mock.patch.object(__main__, "serve"),
+                mock.patch.object(server, "make_server"),
+                mock.patch.object(__main__.transcribe, "add_nvidia_dll_dirs"),
+                mock.patch.object(sys, "argv", ["transcribey", "--data", tmp, "--no-browser"]),
+                redirect_stdout(io.StringIO()),
+            ):
+                __main__.main()
+            self.assertFalse(left.exists())
 
 
 if __name__ == "__main__":

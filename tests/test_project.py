@@ -1,5 +1,6 @@
 import io
 import json
+import random
 import tempfile
 import unittest
 import zipfile
@@ -19,17 +20,22 @@ class ProjectTest(unittest.TestCase):
 
     def two(self):
         upload(self.p, "1-a.wav", wav()), upload(self.p, "2-b.wav", wav())
-        a, b = [s["id"] for s in self.p.state()["speakers"]]
+        a, b = [r["id"] for r in self.p.state()["recordings"]]
         self.p.replace_lines(a, [seg(0, "hello"), seg(5, "world")])
         self.p.replace_lines(b, [seg(2, "other")])
         return a, b
 
+    def said_by(self, rid):
+        return self.p.recording(rid)["speaker"]
+
     def test_upload_and_dedup(self):
         self.assertEqual(upload(self.p, "1-tester.wav", wav()), ["tester"])
         self.assertEqual(upload(self.p, "2-tester.wav", wav()), ["tester (2)"])
-        sid = self.p.state()["speakers"][0]["id"]
+        sid = self.p.state()["recordings"][0]["id"]
         self.assertEqual(self.p.audio(sid)[1], "audio/wav")
-        self.assertEqual(self.p.speaker(sid)["name"], "tester")
+        self.assertEqual(self.p.recording(sid)["name"], "tester")
+        by = {s["id"]: s["name"] for s in self.p.state()["speakers"]}
+        self.assertEqual(by[self.said_by(sid)], "tester")
 
     def test_zip_and_bad_uploads(self):
         b = io.BytesIO()
@@ -55,8 +61,8 @@ class ProjectTest(unittest.TestCase):
         new = self.p.add_line_after(l1)
         self.assertIsNone(self.p.add_line_after("nope"))
         self.p.delete_line(self.p.state()["lines"][-1]["id"])
-        self.p.rename_speaker(a, "  Alice ")
-        self.p.rename_speaker(b, "   ")
+        self.p.rename_speaker(self.said_by(a), "  Alice ")
+        self.p.rename_speaker(self.said_by(b), "   ")
         q = Project(self.dir)
         first = q.state()["lines"][0]
         self.assertEqual(
@@ -65,17 +71,18 @@ class ProjectTest(unittest.TestCase):
         self.assertIn(new["id"], [ln["id"] for ln in q.state()["lines"]])
         self.assertEqual([s["name"] for s in q.state()["speakers"]], ["Alice", "b"])
         path = q.audio(b)[0]
-        q.remove_speaker(b)
+        q.remove_recording(b)
         self.assertFalse(path.exists())
         r = Project(self.dir)
-        self.assertEqual([s["id"] for s in r.state()["speakers"]], [a])
-        self.assertTrue(all(ln["spk"] == a for ln in r.state()["lines"]))
+        self.assertEqual([s["id"] for s in r.state()["recordings"]], [a])
+        self.assertEqual([s["name"] for s in r.state()["speakers"]], ["Alice"])
+        self.assertTrue(all(ln["rec"] == a for ln in r.state()["lines"]))
 
     def test_replace_lines_only_that_speaker(self):
         a, b = self.two()
         self.p.replace_lines(a, [seg(9, "new")], duration=12.5)
         self.assertEqual(texts(Project(self.dir)), [(b, "other"), (a, "new")])
-        self.assertEqual(self.p.speaker(a)["duration"], 12.5)
+        self.assertEqual(self.p.recording(a)["duration"], 12.5)
         self.p.replace_lines("gone", [seg(0, "x")])
         self.assertEqual(len(self.p.state()["lines"]), 2)
 
@@ -94,17 +101,17 @@ class ProjectTest(unittest.TestCase):
         self.p.replace_stretch(a, 9, 12, [seg(8, "outside"), seg(9.6, "new1"), seg(11, "new2")])
         st = Project(self.dir).state()
         self.assertEqual(
-            [ln["text"] for ln in st["lines"] if ln["spk"] == a],
+            [ln["text"] for ln in st["lines"] if ln["rec"] == a],
             ["a fixed", "b", "edge", "new1", "new2", "d"],
         )
-        self.assertEqual([ln["text"] for ln in st["lines"] if ln["spk"] == b], ["other"])
+        self.assertEqual([ln["text"] for ln in st["lines"] if ln["rec"] == b], ["other"])
         new = {ln["text"]: ln for ln in st["lines"]}
         self.assertEqual((new["a fixed"]["edited"], new["d"]["ok"]), (True, True))
         self.assertEqual(
             (new["new1"]["ok"], new["new1"]["edited"], new["new1"]["id"] in by.values()),
             (False, False, False),
         )
-        sp = self.p.speaker(a)
+        sp = self.p.recording(a)
         self.assertEqual(
             (sp["run"], sp["speech"], sp["dismissed"], sp["duration"]),
             ({"model": "m"}, [[0.0, 25.0]], [[6, 8]], 30.0),
@@ -116,7 +123,7 @@ class ProjectTest(unittest.TestCase):
         a, b = self.two()
 
         def touched():
-            return {s["id"]: s["touched"] for s in self.p.state()["speakers"]}
+            return {s["id"]: s["touched"] for s in self.p.state()["recordings"]}
 
         self.assertEqual(touched(), {a: False, b: False})
         la, lb = [ln["id"] for ln in self.p.state()["lines"] if ln["text"] in ("hello", "other")]
@@ -134,8 +141,8 @@ class ProjectTest(unittest.TestCase):
     def test_run_record_is_cleared_with_the_last_line(self):
         a, _ = self.two()
         self.p.replace_lines(a, [seg(0, "only")], run={"model": "m", "language": "th", "at": 1.0})
-        self.p.delete_line(next(ln["id"] for ln in self.p.state()["lines"] if ln["spk"] == a))
-        self.assertNotIn("run", Project(self.dir).speaker(a))
+        self.p.delete_line(next(ln["id"] for ln in self.p.state()["lines"] if ln["rec"] == a))
+        self.assertNotIn("run", Project(self.dir).recording(a))
 
     def test_missed_speech_is_voice_no_line_covers_for_two_seconds_or_more(self):
         a, b = self.two()
@@ -154,7 +161,7 @@ class ProjectTest(unittest.TestCase):
 
         def missed(sid):
             return next(
-                s["missed"] for s in Project(self.dir).state()["speakers"] if s["id"] == sid
+                s["missed"] for s in Project(self.dir).state()["recordings"] if s["id"] == sid
             )
 
         self.assertEqual(
@@ -173,7 +180,9 @@ class ProjectTest(unittest.TestCase):
         self.p.replace_lines(a, [seg(0, "x")], speech=[[0, 30]])
 
         def missed():
-            return next(s["missed"] for s in Project(self.dir).state()["speakers"] if s["id"] == a)
+            return next(
+                s["missed"] for s in Project(self.dir).state()["recordings"] if s["id"] == a
+            )
 
         self.assertEqual(missed(), [{"start": 1, "end": 30}])
         self.p.dismiss_missed(a, 1.001, 29.999)
@@ -185,7 +194,7 @@ class ProjectTest(unittest.TestCase):
         a, _ = self.two()
         self.p.replace_lines(a, [seg(0, "x"), seg(5, "y")], speech=[[0, 30]])
         self.p.dismiss_missed(a, 6, 30)
-        self.assertEqual(self.p.state()["speakers"][0]["missed"], [{"start": 1, "end": 5}])
+        self.assertEqual(self.p.state()["recordings"][0]["missed"], [{"start": 1, "end": 5}])
         self.p.dismiss_missed("nope", 1, 5)
 
     def test_add_line_at_covers_the_missed_stretch(self):
@@ -194,11 +203,11 @@ class ProjectTest(unittest.TestCase):
         line = self.p.add_line_at(a, 1, 30)
         self.assertEqual(
             (line["spk"], line["start"], line["end"], line["text"], line["orig"]),
-            (a, 1, 30, "", ""),
+            (self.said_by(a), 1, 30, "", ""),
         )
         st = Project(self.dir).state()
         self.assertIn(line["id"], [ln["id"] for ln in st["lines"]])
-        self.assertEqual(st["speakers"][0]["missed"], [])
+        self.assertEqual(st["recordings"][0]["missed"], [])
         self.assertIsNone(self.p.add_line_at("nope", 1, 5))
         self.assertIsNone(self.p.add_line_at(b, 5, 5))
 
@@ -214,30 +223,30 @@ class ProjectTest(unittest.TestCase):
         def strip(st):
             return [
                 {k: v for k, v in s.items() if k not in ("speech", "missed")}
-                for s in st["speakers"]
+                for s in st["recordings"]
             ]
 
         self.assertEqual(strip(after), strip(before))
-        self.assertEqual(after["speakers"][0]["speech"], [[0, 30]])
-        self.assertEqual(after["speakers"][0]["missed"], [{"start": 6, "end": 30}])
-        self.assertNotIn("speech", after["speakers"][1])
+        self.assertEqual(after["recordings"][0]["speech"], [[0, 30]])
+        self.assertEqual(after["recordings"][0]["missed"], [{"start": 6, "end": 30}])
+        self.assertNotIn("speech", after["recordings"][1])
 
     def test_speaker_without_speech_has_no_missed_speech_and_exports_ignore_it(self):
         a, b = self.two()
         before = [self.p.export(k) for k in ("txt", "srt", "json")]
-        self.assertEqual([s["missed"] for s in self.p.state()["speakers"]], [[], []])
+        self.assertEqual([s["missed"] for s in self.p.state()["recordings"]], [[], []])
         self.p.replace_lines(a, [seg(0, "hello"), seg(5, "world")], speech=[[0, 30]])
         self.assertEqual(
-            self.p.state()["speakers"][0]["missed"],
+            self.p.state()["recordings"][0]["missed"],
             [{"start": 1, "end": 5}, {"start": 6, "end": 30}],
         )
         self.assertEqual([self.p.export(k) for k in ("txt", "srt", "json")], before)
         self.p.replace_lines(a, [seg(0, "again")])
-        self.assertEqual(self.p.speaker(a)["speech"], [[0, 30]])
+        self.assertEqual(self.p.recording(a)["speech"], [[0, 30]])
 
     def test_every_line_carries_its_review_flags(self):
         upload(self.p, "1-a.wav", wav())
-        sid = self.p.state()["speakers"][0]["id"]
+        sid = self.p.state()["recordings"][0]["id"]
         self.p.replace_lines(
             sid,
             [
@@ -312,13 +321,13 @@ class ProjectTest(unittest.TestCase):
 
     def lined(self, text, words, **kw):
         upload(self.p, "1-a.wav", wav())
-        sid = self.p.state()["speakers"][0]["id"]
+        sid = self.p.state()["recordings"][0]["id"]
         self.p.replace_lines(sid, [{**seg(0, text, **kw), "words": words}])
         return Project(self.dir).state()["lines"][0]
 
     def saved(self, *lines):
         upload(self.p, "1-a.wav", wav())
-        sid = self.p.state()["speakers"][0]["id"]
+        sid = self.p.state()["recordings"][0]["id"]
         self.p.replace_lines(
             sid,
             [
@@ -384,7 +393,7 @@ class ProjectTest(unittest.TestCase):
 
     def test_empty_line_added_at_a_missed_stretch_is_not_missed_speech(self):
         upload(self.p, "1-a.wav", wav())
-        sid = self.p.state()["speakers"][0]["id"]
+        sid = self.p.state()["recordings"][0]["id"]
         added = self.p.add_line_at(sid, 10.0, 20.0)
         line = next(ln for ln in self.p.state()["lines"] if ln["id"] == added["id"])
         self.assertEqual((line["unsure"], line["reasons"]), (False, []))
@@ -452,13 +461,13 @@ class ProjectTest(unittest.TestCase):
         self.two()
         (self.dir / "keep.txt").write_text("mine")
         self.p.reset()
-        self.assertEqual(self.p.state(), {"speakers": [], "lines": []})
+        self.assertEqual(self.p.state(), {"recordings": [], "speakers": [], "lines": []})
         self.assertTrue((self.dir / "keep.txt").exists())
         self.assertFalse((self.dir / "audio").exists() or (self.dir / "project.json").exists())
 
     def test_export(self):
         a, b = self.two()
-        self.p.rename_speaker(a, "Alice")
+        self.p.rename_speaker(self.said_by(a), "Alice")
         txt, ctype = self.p.export("txt")
         self.assertEqual(txt, "[00:00] Alice: hello\n[00:02] b: other\n[00:05] Alice: world\n")
         self.assertIn("00:00:00,000 --> 00:00:01,000", self.p.export("srt")[0])
@@ -497,9 +506,491 @@ class ProjectTest(unittest.TestCase):
         )
         q = Project(self.dir)
         self.assertEqual(q.export("txt")[0], "[00:01] Old: hi\n")
-        self.assertEqual(q.add_line_after("l2")["id"], "l3")
+        self.assertEqual(q.add_line_after("l2")["id"], "l4")
         (self.dir / "project.json").write_text("{broken")
         self.assertEqual(Project(self.dir).state()["lines"], [])
+
+
+class SpeakersTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "work"
+        self.p = Project(self.dir)
+
+    def add(self, name="a"):
+        upload(self.p, f"{name}.wav", wav())
+        return self.p.state()["recordings"][-1]["id"]
+
+    def split(self, rid):
+        self.p.update_recording(rid, split=True)
+        return rid
+
+    def run_split(self, rid, turns, *lines):
+        segments = [{**seg(a, text), "end": b, "who": who} for a, b, text, who in lines]
+        self.p.replace_lines(rid, segments, run={"model": "m"}, turns=turns)
+
+    def names(self):
+        return [s["name"] for s in self.p.state()["speakers"]]
+
+    def who(self):
+        st = self.p.state()
+        names = {s["id"]: s["name"] for s in st["speakers"]}
+        return {ln["text"]: names[ln["spk"]] for ln in st["lines"]}
+
+    def name_of(self, pid):
+        return next(s["name"] for s in self.p.state()["speakers"] if s["id"] == pid)
+
+    def pid(self, name):
+        return next(s["id"] for s in self.p.state()["speakers"] if s["name"] == name)
+
+    def test_after_split_is_turned_off_added_lines_go_to_the_recordings_speaker(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 5, 0], [5, 10, 1]], (0, 1, "x", 0), (6, 7, "y", 1))
+        self.p.update_recording(a, split=False)
+        own = self.p.recording(a)["speaker"]
+        self.assertEqual(self.p.add_line_at(a, 1, 2)["spk"], own)
+        self.p.replace_stretch(a, 6, 7, [seg(6, "again")])
+        self.assertEqual({ln["spk"] for ln in self.p.state()["lines"][-1:]}, {own})
+
+    def test_a_new_speaker_named_after_the_recording(self):
+        a, b = self.add("a"), self.add("b")
+        self.p.replace_lines(a, [seg(0, "x")])
+        self.p.update_recording(a, speaker="new")
+        self.assertEqual((self.names(), self.who()), (["b", "a"], {"x": "a"}))
+        self.p.update_recording(b, speaker=self.pid("a"))
+        self.p.update_recording(a, speaker="new")
+        self.assertEqual((self.names(), self.who()), (["a", "a (2)"], {"x": "a (2)"}))
+        self.assertEqual(self.p.recording(a)["speaker"], self.pid("a (2)"))
+
+    def test_a_new_speaker_in_the_same_call_that_turns_split_off(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 1, 0]], (0, 1, "x", 0))
+        self.p.update_recording(a, split=False, speaker="new")
+        self.assertEqual((self.names(), self.who()), (["a"], {"x": "a"}))
+        self.split(a)
+        self.p.update_recording(a, speaker="new")
+        self.assertIsNone(self.p.recording(a)["speaker"])
+
+    def test_lines_moved_to_new_in_one_call_share_one_new_speaker(self):
+        a = self.add("a")
+        self.p.replace_lines(a, [seg(0, "x"), seg(2, "y"), seg(4, "z")])
+        x, y, z = [ln["id"] for ln in self.p.state()["lines"]]
+        self.p.edit_lines([{"id": x, "spk": "new"}, {"id": y, "spk": "new"}])
+        self.assertEqual(self.who(), {"x": "Speaker 1", "y": "Speaker 1", "z": "a"})
+        self.p.edit_lines([{"id": z, "spk": "new"}])
+        self.assertEqual(self.who()["z"], "Speaker 2")
+        self.assertTrue(self.p.state()["recordings"][0]["touched"])
+        self.p.edit_lines([{"id": "nope", "spk": "new"}])
+        self.assertEqual(self.names(), ["a", "Speaker 1", "Speaker 2"])
+
+    def test_renaming_a_recording_never_makes_two_speakers_of_one_name(self):
+        self.add("a")
+        b = self.add("b")
+        self.p.update_recording(b, name="a")
+        self.assertEqual((self.p.recording(b)["name"], self.names()), ("a", ["a", "a (2)"]))
+
+    def test_start_over_removes_audio_left_by_an_interrupted_split(self):
+        self.add("a")
+        folder = self.dir / "diarizer"
+        folder.mkdir()
+        for name in ("split-left.wav", "other.wav", "model.onnx"):
+            (folder / name).write_bytes(b"x")
+        self.p.reset()
+        self.assertEqual(sorted(f.name for f in folder.iterdir()), ["model.onnx", "other.wav"])
+
+    def test_a_re_run_keeps_names_when_cluster_numbers_swap(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 5, 0], [5, 10, 1]], (0, 5, "x", 0), (5, 10, "y", 1))
+        self.p.rename_speaker(self.pid("Speaker 1"), "Alex")
+        self.p.rename_speaker(self.pid("Speaker 2"), "Billie")
+        self.run_split(a, [[0, 5.2, 1], [5.2, 10, 0]], (0, 5, "x", 1), (5, 10, "y", 0))
+        self.assertEqual(self.who(), {"x": "Alex", "y": "Billie"})
+
+    def random_operation(self, rng):
+        st = self.p.state()
+
+        def pick(key, *extra):
+            return rng.choice([x["id"] for x in st[key]] + ["nope", *extra])
+
+        rid, lines = pick("recordings"), [seg(0, "x"), seg(2, "y")]
+        rng.choice(
+            [
+                lambda: self.add() if len(st["recordings"]) < 5 else None,
+                lambda: self.p.update_recording(rid, split=rng.random() < 0.5),
+                lambda: self.p.update_recording(rid, speaker=pick("speakers", "new")),
+                lambda: self.p.merge_speakers(pick("speakers"), pick("speakers")),
+                lambda: self.p.edit_lines([{"id": pick("lines"), "spk": pick("speakers", "new")}]),
+                lambda: self.p.delete_line(pick("lines")),
+                lambda: self.p.add_line_at(rid, 1, 2),
+                lambda: self.p.replace_lines(rid, [{**lines[0], "who": 0}], turns=[[0, 1, 0]]),
+                lambda: self.p.replace_lines(rid, lines),
+                lambda: self.p.replace_stretch(rid, 0, 9, lines),
+                lambda: self.p.remove_recording(rid) if rng.random() < 0.3 else None,
+            ]
+        )()
+
+    def test_random_operations_keep_every_reference_valid(self):
+        rng = random.Random(0)
+        for step in range(400):
+            self.random_operation(rng)
+            now = self.p.state()
+            recordings = {r["id"] for r in now["recordings"]}
+            who = {s["id"] for s in now["speakers"]}
+            used = {ln["spk"] for ln in now["lines"]} | {r["speaker"] for r in now["recordings"]}
+            self.assertTrue(
+                all(ln["rec"] in recordings and ln["spk"] in who for ln in now["lines"]), step
+            )
+            self.assertTrue(all(r["split"] or r["speaker"] in who for r in now["recordings"]), step)
+            self.assertLessEqual(who, used, step)
+
+    def two_split(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 4, 0], [10, 14, 1]], (0, 4, "x", 0), (10, 14, "y", 1))
+        return a
+
+    def line_id(self, text):
+        return next(ln["id"] for ln in self.p.state()["lines"] if ln["text"] == text)
+
+    def test_a_moved_line_corrects_the_turns_under_it(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 10, 0], [10, 14, 1]], (3, 5, "x", 0), (10, 14, "y", 1))
+        one, two = self.pid("Speaker 1"), self.pid("Speaker 2")
+        self.p.edit_lines([{"id": self.line_id("x"), "spk": two}])
+        self.assertEqual(
+            self.p.turns(a), [[0, 3, one], [3.0, 5.0, two], [5.0, 10, one], [10, 14, two]]
+        )
+
+    def test_a_part_run_again_keeps_a_line_moved_by_hand(self):
+        a = self.two_split()
+        self.p.edit_lines([{"id": self.line_id("x"), "spk": "new"}])
+        moved = self.p.state()["lines"][0]["spk"]
+        self.p.replace_stretch(a, 0, 4, [{**seg(0, "again"), "who": self.p.turns(a)[0][2]}])
+        self.assertEqual(self.p.state()["lines"][0]["spk"], moved)
+
+    def test_moving_a_line_of_a_recording_without_turns_stores_none(self):
+        a = self.add("a")
+        self.p.replace_lines(a, [seg(0, "x")])
+        self.p.edit_lines([{"id": self.line_id("x"), "spk": "new"}])
+        self.assertNotIn("turns", self.p.recording(a))
+
+    def test_a_dropped_speakers_turns_go_to_one_new_speaker(self):
+        a = self.two_split()
+        two = self.pid("Speaker 2")
+        self.p.delete_line(self.line_id("x"))
+        first = self.p.add_line_at(a, 0, 2)["spk"]
+        second = self.p.add_line_at(a, 2, 4)["spk"]
+        self.assertEqual((first == second, first == two), (True, False))
+        self.assertEqual([t[2] for t in self.p.turns(a)], [first, two])
+
+    def test_a_part_run_over_a_dropped_speakers_turns_makes_one_new_speaker(self):
+        a = self.two_split()
+        dead = self.p.turns(a)[0][2]
+        self.p.delete_line(self.line_id("x"))
+        self.assertEqual(self.p.turns(a)[0][2], dead)
+        parts = [{**seg(0, "p"), "who": dead}, {**seg(2, "q"), "who": dead}]
+        self.p.replace_stretch(a, 0, 4, parts)
+        self.assertEqual(self.who(), {"p": "Speaker 1", "q": "Speaker 1", "y": "Speaker 2"})
+        self.assertNotIn(dead, [t[2] for t in self.p.turns(a)])
+
+    def test_a_leftover_that_cannot_be_deleted_does_not_stop_start_over(self):
+        self.add("a")
+        (self.dir / "diarizer" / "split-stuck.wav").mkdir(parents=True)
+        (self.dir / "diarizer" / "split-left.wav").write_bytes(b"x")
+        self.p.reset()
+        self.assertEqual([f.name for f in (self.dir / "diarizer").iterdir()], ["split-stuck.wav"])
+        self.assertEqual(self.p.state()["recordings"], [])
+
+    def test_renaming_a_recording_leaves_a_speaker_who_also_talks_elsewhere(self):
+        a, b = self.add("a"), self.add("b")
+        self.p.replace_lines(b, [seg(0, "x")])
+        self.p.edit_lines([{"id": self.line_id("x"), "spk": self.pid("a")}])
+        self.p.update_recording(a, name="Call")
+        self.assertEqual((self.p.recording(a)["name"], self.who()), ("Call", {"x": "a"}))
+
+    def test_a_re_run_reuses_the_number_of_a_speaker_it_drops(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 1, 0], [2, 3, 1]], (0, 1, "x", 0), (2, 3, "y", 1))
+        self.run_split(a, [[2, 3, 5], [10, 11, 6]], (2, 3, "y", 5), (10, 11, "z", 6))
+        self.assertEqual(self.who(), {"y": "Speaker 2", "z": "Speaker 1"})
+
+    def test_old_project_is_migrated_and_backed_up_once(self):
+        self.dir.mkdir()
+        old = {
+            "speakers": [
+                {
+                    "id": "s1",
+                    "name": "Sam",
+                    "file": "s1.wav",
+                    "ext": ".wav",
+                    "duration": 4.0,
+                    "source": "1-Sam.wav",
+                    "run": {"model": "m"},
+                    "speech": [[0, 9]],
+                    "dismissed": [[3, 9]],
+                }
+            ],
+            "lines": [
+                {
+                    "id": "l2",
+                    "spk": "s1",
+                    "start": 0,
+                    "end": 1,
+                    "text": "hi",
+                    "orig": "hi",
+                    "conf": None,
+                    "ok": True,
+                }
+            ],
+            "seq": 2,
+        }
+        saved = json.dumps(old)
+        (self.dir / "project.json").write_text(saved)
+        p = Project(self.dir)
+        self.assertFalse((self.dir / "project.v1.json").exists())
+        st = p.state()
+        rec, sp = st["recordings"][0], st["speakers"][0]
+        self.assertEqual(sp, {"id": "p3", "name": "Sam"})
+        self.assertEqual(
+            (rec["id"], rec["name"], rec["split"], rec["speaker"], rec["run"], rec["speech"]),
+            ("s1", "Sam", False, "p3", {"model": "m"}, [[0, 9]]),
+        )
+        self.assertEqual((rec["dismissed"], rec["duration"]), ([[3, 9]], 4.0))
+        self.assertEqual((st["lines"][0]["rec"], st["lines"][0]["spk"]), ("s1", "p3"))
+        p.rename_speaker("p3", "Samuel")
+        self.assertEqual((self.dir / "project.v1.json").read_text(), saved)
+        again = Project(self.dir)
+        again.rename_speaker("p3", "Sammy")
+        self.assertEqual((self.dir / "project.v1.json").read_text(), saved)
+        self.assertEqual(again.state()["speakers"], [{"id": "p3", "name": "Sammy"}])
+
+    def test_an_existing_backup_is_not_overwritten(self):
+        self.dir.mkdir()
+        (self.dir / "project.v1.json").write_text("keep")
+        (self.dir / "project.json").write_text(json.dumps({"speakers": [], "lines": [], "seq": 0}))
+        Project(self.dir).set_speech("nope", [])
+        upload(Project(self.dir), "a.wav", wav())
+        self.assertEqual((self.dir / "project.v1.json").read_text(), "keep")
+
+    def test_one_speaker_for_two_recordings_and_pruning(self):
+        a, b = self.add("a"), self.add("b")
+        self.p.replace_lines(a, [seg(0, "one")])
+        self.p.replace_lines(b, [seg(2, "two")])
+        self.p.update_recording(b, speaker=self.pid("a"))
+        self.assertEqual(self.names(), ["a"])
+        self.assertEqual(self.who(), {"one": "a", "two": "a"})
+        self.p.update_recording(b, speaker="nope")
+        self.assertEqual(self.p.recording(b)["speaker"], self.pid("a"))
+        self.p.update_recording(a, name="renamed")
+        self.assertEqual(self.names(), ["a"])
+        self.p.remove_recording(a)
+        self.assertEqual(self.names(), ["a"])
+        self.p.remove_recording(b)
+        self.assertEqual(self.names(), [])
+
+    def test_renaming_a_recording_renames_only_its_own_same_named_speaker(self):
+        a = self.add("a")
+        self.p.update_recording(a, name=" Call ")
+        self.assertEqual((self.p.recording(a)["name"], self.names()), ("Call", ["Call"]))
+        self.p.rename_speaker(self.pid("Call"), "Alex")
+        self.p.update_recording(a, name="Other")
+        self.assertEqual(self.names(), ["Alex"])
+        self.p.update_recording(a, name="  ")
+        self.assertEqual(self.p.recording(a)["name"], "Other")
+
+    def test_split_on_and_off_without_a_run_gives_the_same_speaker_back(self):
+        a = self.add("a")
+        self.p.replace_lines(a, [seg(0, "one")])
+        before = self.p.recording(a)["speaker"]
+        self.p.update_recording(a, split=True)
+        self.assertIsNone(self.p.recording(a)["speaker"])
+        self.assertEqual(self.who(), {"one": "a"})
+        self.p.update_recording(a, split=False)
+        self.assertEqual(self.p.recording(a)["speaker"], before)
+        self.assertEqual((self.names(), self.who()), (["a"], {"one": "a"}))
+
+    def test_unsplit_after_several_speakers_makes_one_with_a_unique_name(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 1, 0], [2, 3, 1]], (0, 1, "x", 0), (2, 3, "y", 1))
+        self.p.rename_speaker(self.pid("Speaker 1"), "a")
+        self.p.update_recording(a, split=False)
+        self.assertEqual(self.name_of(self.p.recording(a)["speaker"]), "a (2)")
+        self.assertEqual(self.names(), ["a", "Speaker 2", "a (2)"])
+        self.assertEqual(self.who(), {"x": "a", "y": "Speaker 2"})
+
+    def test_unsplit_of_a_recording_that_is_not_split_does_nothing(self):
+        a = self.add("a")
+        self.p.replace_lines(a, [seg(0, "one")])
+        before = self.p.state()
+        self.p.update_recording(a, split=False)
+        self.assertEqual(self.p.state(), before)
+
+    def test_speaker_numbers_are_unused_in_the_whole_project(self):
+        a, b = self.split(self.add("a")), self.split(self.add("b"))
+        self.run_split(a, [[0, 2, 1], [3, 4, 0]], (0, 2, "x", 1), (3, 4, "y", 0))
+        self.assertEqual(self.who(), {"x": "Speaker 1", "y": "Speaker 2"})
+        self.run_split(b, [[0, 2, 0]], (0, 2, "z", 0))
+        self.assertEqual(self.who()["z"], "Speaker 3")
+        self.assertEqual(self.names(), ["Speaker 1", "Speaker 2", "Speaker 3"])
+        self.assertNotIn("turns", self.p.state()["recordings"][0])
+        self.assertEqual(
+            self.p.turns(a), [[0, 2, self.pid("Speaker 1")], [3, 4, self.pid("Speaker 2")]]
+        )
+
+    def test_typed_names_survive_a_re_run(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 10, 0], [11, 14, 1]], (0, 10, "x", 0), (11, 14, "y", 1))
+        self.p.rename_speaker(self.pid("Speaker 1"), "Alex")
+        self.p.rename_speaker(self.pid("Speaker 2"), "Billie")
+        ids = [self.pid("Alex"), self.pid("Billie")]
+        self.run_split(
+            a,
+            [[11, 14, 0], [0, 10, 1], [20, 22, 2]],
+            (0, 10, "x", 1),
+            (11, 14, "y", 0),
+            (20, 22, "z", 2),
+        )
+        self.assertEqual(self.who(), {"x": "Alex", "y": "Billie", "z": "Speaker 1"})
+        self.assertEqual([self.pid("Alex"), self.pid("Billie")], ids)
+
+    def test_a_first_split_run_does_not_reuse_the_one_person_speaker(self):
+        a = self.add("a")
+        self.p.replace_lines(a, [seg(0, "x")])
+        self.split(a)
+        self.run_split(a, [[0, 1, 0]], (0, 1, "x", 0))
+        self.assertEqual(self.names(), ["Speaker 1"])
+
+    def test_split_run_without_turns_is_one_speaker(self):
+        a = self.split(self.add("a"))
+        self.p.replace_lines(a, [seg(0, "x"), seg(5, "y")], turns=[])
+        self.assertEqual(self.who(), {"x": "Speaker 1", "y": "Speaker 1"})
+        self.p.replace_lines(a, [seg(0, "x")], turns=[])
+        self.assertEqual(self.names(), ["Speaker 1"])
+
+    def test_a_finished_run_that_is_not_split_drops_the_turns(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 1, 0]], (0, 1, "x", 0))
+        self.p.update_recording(a, split=False)
+        self.assertTrue(self.p.recording(a)["turns"])
+        self.assertEqual(self.p.turns(a), [])
+        self.p.replace_lines(a, [seg(0, "x")])
+        self.assertEqual((self.p.turns(a), self.names()), ([], ["Speaker 1"]))
+
+    def test_merge_moves_lines_recordings_and_turns(self):
+        a, b = self.split(self.add("a")), self.add("b")
+        self.run_split(a, [[0, 1, 0], [2, 3, 1]], (0, 1, "x", 0), (2, 3, "y", 1))
+        self.p.replace_lines(b, [seg(5, "z")])
+        one, two, own = self.pid("Speaker 1"), self.pid("Speaker 2"), self.pid("b")
+        self.p.merge_speakers(own, one)
+        self.p.merge_speakers(two, one)
+        self.p.merge_speakers(one, one)
+        self.p.merge_speakers("nope", one)
+        self.p.merge_speakers(one, "nope")
+        self.assertEqual(self.names(), ["Speaker 1"])
+        self.assertEqual(self.who(), {"x": "Speaker 1", "y": "Speaker 1", "z": "Speaker 1"})
+        self.assertEqual(self.p.recording(b)["speaker"], one)
+        self.assertEqual([t[2] for t in self.p.turns(a)], [one, one])
+
+    def touched(self):
+        recordings = self.p.state()["recordings"]
+        self.assertFalse(any("moved_by_hand" in r for r in recordings))
+        return [r["touched"] for r in recordings]
+
+    def test_moving_a_line_by_hand_touches_until_the_next_full_run(self):
+        a = self.split(self.add("a"))
+        turns, lines = [[0, 1, 0], [2, 3, 1]], [(0, 1, "x", 0), (2, 3, "y", 1)]
+        self.run_split(a, turns, *lines)
+        x = self.p.state()["lines"][0]["id"]
+        self.p.edit_lines([{"id": x, "spk": self.pid("Speaker 1")}])
+        self.assertEqual(self.touched(), [False])
+        self.p.edit_lines([{"id": x, "spk": self.pid("Speaker 2")}])
+        self.assertEqual(self.touched(), [True])
+        self.p.replace_stretch(a, 2, 3, [])
+        self.assertEqual(self.touched(), [True])
+        self.run_split(a, turns, *lines)
+        self.assertEqual(self.touched(), [False])
+
+    def test_merging_touches_only_recordings_with_turns_whose_lines_moved(self):
+        a, b, c = self.split(self.add("a")), self.add("b"), self.add("c")
+        self.run_split(a, [[0, 1, 0]], (0, 1, "x", 0))
+        self.p.replace_lines(b, [seg(2, "y")])
+        self.p.replace_lines(c, [seg(4, "z")])
+        self.p.merge_speakers(self.pid("b"), self.pid("c"))
+        self.assertEqual(self.touched(), [False, False, False])
+        self.p.merge_speakers(self.pid("c"), self.pid("Speaker 1"))
+        self.assertEqual(self.touched(), [False, False, False])
+        self.p.merge_speakers(self.pid("Speaker 1"), self.split_speaker_of(b))
+        self.assertEqual(self.touched(), [True, False, False])
+
+    def split_speaker_of(self, rid):
+        self.p.update_recording(rid, split=True)
+        self.p.replace_lines(rid, [{**seg(2, "y"), "who": 0}], turns=[[2, 3, 0]])
+        return self.p.state()["lines"][1]["spk"]
+
+    def test_assigning_a_recording_to_a_speaker_does_not_touch_it(self):
+        a, b = self.add("a"), self.add("b")
+        self.p.replace_lines(a, [seg(0, "x")])
+        self.p.replace_lines(b, [seg(2, "y")])
+        self.p.update_recording(b, speaker=self.pid("a"))
+        self.assertEqual(self.touched(), [False, False])
+
+    def test_reset_also_forgets_the_backup_of_an_old_project(self):
+        self.dir.mkdir()
+        (self.dir / "project.json").write_text(json.dumps({"speakers": [], "lines": [], "seq": 0}))
+        p = Project(self.dir)
+        upload(p, "a.wav", wav())
+        self.assertTrue((self.dir / "project.v1.json").exists())
+        p.reset()
+        self.assertFalse((self.dir / "project.v1.json").exists())
+
+    def test_a_line_moves_to_another_speaker_and_the_emptied_one_is_dropped(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 1, 0], [2, 3, 1]], (0, 1, "x", 0), (2, 3, "y", 1))
+        line = self.p.state()["lines"][1]["id"]
+        self.p.edit_lines([{"id": line, "spk": "nope"}])
+        self.assertEqual(self.names(), ["Speaker 1", "Speaker 2"])
+        self.p.edit_lines([{"id": line, "spk": self.pid("Speaker 1")}])
+        self.assertEqual(self.names(), ["Speaker 1"])
+        self.assertIn("Speaker 1: y", self.p.export("txt")[0])
+
+    def test_deleting_the_last_line_of_a_speaker_drops_them(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 1, 0], [2, 3, 1]], (0, 1, "x", 0), (2, 3, "y", 1))
+        self.p.delete_line(self.p.state()["lines"][1]["id"])
+        self.assertEqual(self.names(), ["Speaker 1"])
+        self.assertIn("run", self.p.recording(a))
+        self.assertEqual(len(self.p.turns(a)), 2)
+
+    def test_added_lines_take_the_speaker_from_turns_or_the_nearest_line(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 5, 0], [6, 20, 1]], (0, 1, "x", 0), (6, 7, "y", 1))
+        one, two = self.pid("Speaker 1"), self.pid("Speaker 2")
+        self.assertEqual(self.p.add_line_at(a, 2, 4)["spk"], one)
+        self.assertEqual(self.p.add_line_at(a, 4, 12)["spk"], two)
+        self.assertEqual(self.p.add_line_at(a, 30, 31)["spk"], two)
+        b = self.add("b")
+        self.p.replace_lines(b, [seg(0, "early"), seg(50, "late")])
+        self.p.edit_lines([{"id": self.p.state()["lines"][-1]["id"], "spk": one}])
+        self.split(b)
+        self.assertEqual(self.p.add_line_at(b, 40, 45)["spk"], one)
+        c = self.split(self.add("c"))
+        self.assertEqual(self.name_of(self.p.add_line_at(c, 0, 1)["spk"]), "Speaker 3")
+
+    def test_stretch_uses_the_segments_speakers(self):
+        a = self.split(self.add("a"))
+        self.run_split(a, [[0, 5, 0], [6, 9, 1]], (0, 1, "x", 0), (6, 7, "y", 1))
+        two = self.pid("Speaker 2")
+        self.p.replace_stretch(a, 5, 9, [{**seg(6, "new"), "who": two}])
+        self.assertEqual(self.who(), {"x": "Speaker 1", "new": "Speaker 2"})
+
+    def test_missed_speech_and_run_are_per_recording(self):
+        a = self.split(self.add("a"))
+        segments = [{**seg(0, "x"), "who": 0}, {**seg(5, "y"), "who": 1}]
+        self.p.replace_lines(a, segments, speech=[[0, 10]], turns=[[0, 1, 0], [5, 6, 1]])
+        self.assertEqual(
+            self.p.state()["recordings"][0]["missed"],
+            [{"start": 1, "end": 5}, {"start": 6, "end": 10}],
+        )
 
 
 if __name__ == "__main__":

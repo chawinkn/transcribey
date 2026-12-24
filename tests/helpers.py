@@ -21,7 +21,7 @@ def upload(p, name, data):
 
 
 def texts(p):
-    return [(ln["spk"], ln["text"]) for ln in p.state()["lines"]]
+    return [(ln["rec"], ln["text"]) for ln in p.state()["lines"]]
 
 
 def seg(start, text, conf=-0.3, no_speech=0.0):

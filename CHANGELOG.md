@@ -1,5 +1,21 @@
 # transcribey
 
+## 0.9.0
+
+### Minor Changes
+
+- [#53](https://github.com/chawinkn/transcribey/pull/53) [`890cd5d`](https://github.com/chawinkn/transcribey/commit/890cd5de90a60da62706f1a85fb6e57f81e182dd) Thanks [@chawinkn](https://github.com/chawinkn)! - Speaker splitting for a file that several people share. Under **Who speaks**, set a recording to **Several people: split automatically**, and the run finds up to eight speakers on your computer. It is optional and needs a one-time install: `python -m transcribey.install_diarizer` ([#49](https://github.com/chawinkn/transcribey/issues/49), [#50](https://github.com/chawinkn/transcribey/issues/50)).
+
+- [#53](https://github.com/chawinkn/transcribey/pull/53) [`890cd5d`](https://github.com/chawinkn/transcribey/commit/890cd5de90a60da62706f1a85fb6e57f81e182dd) Thanks [@chawinkn](https://github.com/chawinkn)! - Recordings and speakers are now separate. Several recordings can have the same speaker, a new **Speakers** panel in step 3 plays a sample, renames, and merges speakers, and each line can move to another speaker or a new one ([#48](https://github.com/chawinkn/transcribey/issues/48), [#51](https://github.com/chawinkn/transcribey/issues/51)).
+
+- [#53](https://github.com/chawinkn/transcribey/pull/53) [`e3500ff`](https://github.com/chawinkn/transcribey/commit/e3500ffd073fdfba25c436180a14eaa126caa973) Thanks [@chawinkn](https://github.com/chawinkn)! - OpenThai 2.1 is in the model list as the most accurate Thai model. Install it with `python -m transcribey.convert_model openthai`. Its license allows free commercial use only for groups that earn USD 10 million a year or less ([#54](https://github.com/chawinkn/transcribey/issues/54)).
+
+- [#53](https://github.com/chawinkn/transcribey/pull/53) [`890cd5d`](https://github.com/chawinkn/transcribey/commit/890cd5de90a60da62706f1a85fb6e57f81e182dd) Thanks [@chawinkn](https://github.com/chawinkn)! - **Breaking:** the project file and the JSON API changed shape. An older `project.json` is converted when you open it, and the original is kept as `project.v1.json` from the first change until **Start over**. Don't open a converted project with an older version: it can't play the audio, and saving there drops the recordings. To go back, first replace `project.json` with `project.v1.json`; changes made since the conversion are lost. The `.txt`, `.srt`, and `.json` downloads keep their format ([#48](https://github.com/chawinkn/transcribey/issues/48)).
+
+### Patch Changes
+
+- [#53](https://github.com/chawinkn/transcribey/pull/53) [`5e02040`](https://github.com/chawinkn/transcribey/commit/5e020404f8021a5e0ac5bcaf7af8a578fd794622) Thanks [@chawinkn](https://github.com/chawinkn)! - When a run fails, the page shows the error instead of staying on the progress view ([#52](https://github.com/chawinkn/transcribey/issues/52)).
+
 ## 0.8.0
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 # Architecture
 
-Local app that turns multi-track or single-speaker audio (Craig multi-track Discord zips are one input) into a transcript with
+Local app that turns audio (Craig multi-track Discord zips are one input) into a per-speaker transcript with
 faster-whisper, then serves a browser UI to listen Line by Line and fix mistakes. Nothing leaves the
 machine. Thai and English (mixed included) come first: the Thai models, Line splitting and joining,
 and the review rules are tuned for them; other languages run through auto-detect, untested.
@@ -8,35 +8,59 @@ Visual rules for the page: `docs/DESIGN.md`.
 Dependencies: stdlib only, plus `faster-whisper` (which pulls in `av` and `numpy`). Domain terms:
 `GLOSSARY.md`; user-facing changes: `CHANGELOG.md`.
 
-Import direction: `project` <- `transcribe` <- `server` <- `__main__`, no cycles. All of it is the
+Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__`, no cycles
+(`install_diarizer` imports only `diarize`). All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
 `Job(proj)` and `server.make_server(host, port, proj, job)`. Tests are one file per module in
-`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`),
+`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`),
 with the shared helpers and fake engines in `tests/helpers.py`. Dependencies,
 entry point and ruff settings are in `pyproject.toml`.
 
 ## `project.py`
 
-`Project(data_dir)` owns the state `{speakers, lines, seq}` behind a private RLock; callers never
-see the lock or the dict.
+`Project(data_dir)` owns the state `{recordings, speakers, lines, seq}` behind a private RLock;
+callers never see the lock or the dict.
 
-- Reads return copies: `state()`, `speaker()`, `audio()`, `export()`.
+- A Recording is `{id, name, file, ext, duration, source, split, speaker}` plus, once set, `run`,
+  `speech`, `dismissed`, `deleted_by_hand`, `moved_by_hand` and `turns` (`[start, end, Speaker id]`
+  from the last split run). A Speaker is `{id, name}`. A Line has `rec` (Recording) and `spk`
+  (Speaker). `speaker` is null while `split` is true.
+- Reads return copies: `state()`, `recording()`, `turns()` (empty unless split), `audio()`,
+  `export()`.
 - Every mutation locks and saves itself to `project.json` (tmp file + `os.replace`): `add_upload`,
-  `edit_lines`, `add_line_after`, `add_line_at`, `delete_line`, `rename_speaker`, `remove_speaker`,
-  `replace_lines`, `replace_stretch`, `set_speech`, `dismiss_missed`, `reset`.
-  - `replace_lines` is the full run: stores the Speaker's `run` record (model, language, detected,
+  `edit_lines`, `add_line_after`, `add_line_at`, `delete_line`, `rename_speaker`, `merge_speakers`,
+  `update_recording`, `remove_recording`, `replace_lines`, `replace_stretch`, `set_speech`,
+  `dismiss_missed`, `reset`.
+  - A Speaker with no Lines who is no Recording's `speaker` is dropped (`_prune`).
+  - `update_recording` changes only the keys given (`name`, `split`, `speaker`). Changing `split`
+    keeps each Line's Speaker. `speaker` (an id, or `"new"`) applies only when not split and moves
+    the Recording, its Lines and its turns. A rename also renames the Speaker if the two share a
+    name and no other Recording uses that Speaker.
+  - `edit_lines` accepts `spk` (an id, or `"new"`; all `"new"` in one call share one Speaker), sets
+    `moved_by_hand` and moves that stretch of the stored turns.
+  - `merge_speakers` moves Lines, Recordings and turns from one Speaker to another.
+  - `add_line_at` picks the Speaker from the turns, else the Recording's `speaker`, else the nearest
+    Line, else a new one.
+  - `replace_lines` is the full run: stores the Recording's `run` record (model, language, detected,
     vocabulary, device, time; built by `Job` from `RunOptions`) and `speech`, clears `dismissed`.
+    With `turns`, each segment's `who` cluster maps to a Speaker: the previous split run's Speakers
+    are matched one to one by time overlap, so typed names survive; the rest become `Speaker N`.
   - `replace_stretch` swaps only the Lines whose midpoint is inside the stretch and keeps run,
     speech and dismissed.
-  - Deleting a Speaker's last Line clears their `run`.
-  - `reset()` removes only `project.json` and `audio/`, never the data dir.
-- Audio copies live in `<dir>/audio/<sid><ext>`. All IDs (`s…`, `l…`) come from one counter, `seq`.
+  - Deleting a Recording's last Line clears its `run`.
+  - `reset()` removes only `project.json`, `project.v1.json`, `audio/` and leftover split audio,
+    never the data dir.
+- Migration: a `project.json` without `recordings` is converted in memory on open (each old speaker
+  becomes a Recording with the same id and a Speaker of the same name). Before the first save, the
+  original is copied to `project.v1.json`, unless that file exists.
+- Audio copies live in `<dir>/audio/<rid><ext>`. All IDs (`s…` Recording, `p…` Speaker, `l…` Line)
+  come from one counter, `seq`.
 - `add_upload` raises `ValueError` carrying the user-facing message.
-- `state()` computes, and stores nothing of it:
-  - per Speaker: `touched` (a Line reviewed, retyped against `orig`, or deleted by hand since the
-    last run) and `missed` (Missed speech: `speech` minus Line coverage, stretches of at least
-    `MISSED_MIN_VOICE`, minus `dismissed`);
+- `state()` computes, and stores nothing of it (it also leaves out `turns`):
+  - per Recording: `touched` (a Line reviewed, retyped against `orig`, deleted by hand or moved to
+    another Speaker since the last run) and `missed` (Missed speech: `speech` minus Line coverage,
+    stretches of at least `MISSED_MIN_VOICE`, minus `dismissed`);
   - per Line: `edited`, `mixed`, `unsure_words` (character spans of words under `UNSURE_WORD_PROB`),
     `reasons` and `unsure`. `reasons` can be unsure word, repeated phrase, foreign letters, timing,
     missed speech. Edited Lines have none.
@@ -44,7 +68,25 @@ see the lock or the dict.
   applies to old Lines too. `review_flags` combines `unsure_spans`, `repeats`, `foreign_letters`,
   `too_fast` and `too_slow`; `transcribe.py` runs none of them.
 - Pure helper functions: `hms`, `srt_time`, `speaker_name_from`, `probe_duration`,
-  `missed_stretches`.
+  `missed_stretches`, `overlap`, `speaker_for`. `remove_split_audio` deletes leftover
+  `<dir>/diarizer/split-*.wav`.
+
+## `diarize.py` and `install_diarizer.py`
+
+Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
+`sherpa-onnx-online-speaker-diarization`, as a subprocess on the CPU.
+
+- Files in `<data>/diarizer/`: `bin/` (the tool; on Windows also its DLLs), `lib/` (ONNX Runtime,
+  other systems) and `model.onnx`. A run adds a temporary `split-*.wav`.
+- `diarizer_state(data_dir)` is `installed`, `missing` or `unsupported` (no build in `PLATFORMS`).
+  `install_command(data_dir)` is the command shown to the user.
+- `turns(audio_path, data_dir, cancelled)` writes a 16 kHz mono WAV with PyAV, runs the tool in
+  that folder and returns `[[start, end, cluster]]` parsed from stdout and stderr (turns may
+  overlap), or None when cancelled (the process is killed). A nonzero exit raises `RuntimeError`.
+- `install_diarizer.py` is run as `python -m transcribey.install_diarizer [--data DIR]`. It
+  downloads over HTTPS only the nightly tool (no checksum) and the model (`MODEL_SHA256`), copies
+  only the needed archive members, and replaces `<data>/diarizer/` only when complete. It refuses to
+  replace a folder that is neither empty nor an earlier install.
 
 ## `transcribe.py`
 
@@ -78,20 +120,28 @@ see the lock or the dict.
 **`Job(project, engine_cls=ProcessEngine)`** holds the rules.
 - `start(opts)` validates, then runs a daemon thread (`_thread`). `opts` become
   `RunOptions(model, source, language, prefer_cpu, prompt, check, stretch)`. Modes: full run;
-  `check` = voice only; `stretch` = one Speaker's `start`/`end` transcribed again.
+  `check` = voice only; `stretch` = one Recording's `start`/`end` transcribed again. `opts` names
+  the Recordings in `recordings`. A full run that includes a split Recording is refused unless the
+  diarizer is installed.
 - `status()` returns a snapshot (polled at `/api/status`, `elapsed` computed inside); also
-  `cancel()` and `running`. `ids` lists the Speakers of the run and `spans` maps each to the
-  `[start, end]` of its Lines so far; the page draws them as live timeline lanes.
-- Per Speaker it collects Lines from `lines_from_segments()` into a local list and calls
-  `project.replace_lines` only on success, so a failed or cancelled run keeps that Speaker's
-  previous Lines; earlier Speakers stay saved.
-- CUDA failure mid-job: `engine.use_cpu()`, then redo that Speaker once. The engine is reused while
+  `cancel()`, `running`, `wait(timeout)` and `unless_running(rid, change)`, which refuses a change
+  to a Recording in the current run. `ids` lists the Recordings of the run and `spans` maps each to
+  the `[start, end]` of its Lines so far; the page draws them as live timeline lanes. `skipped`
+  lists split Recordings in which no speaker was found (left unchanged; the run goes on). `failed`
+  is `"split"` when the error came from finding who speaks, else null. `elapsed` is the whole run;
+  `listen` leaves out the time spent finding who speaks, for the page's time estimate.
+- A full run of a split Recording calls `diarize.turns` before transcribing. A part transcribed
+  again reuses the stored turns.
+- Per Recording it collects Lines from `lines_from_segments()` into a local list and calls
+  `project.replace_lines` only on success, so a failed or cancelled run keeps that Recording's
+  previous Lines; earlier Recordings stay saved.
+- CUDA failure mid-job: `engine.use_cpu()`, then redo that Recording once. The engine is reused while
   (model, prefer_cpu) is unchanged and dropped if its process crashed.
 - Decode options are the `DECODE` constant.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 
-**`lines_from_segments()`** turns segments into Lines:
+**`lines_from_segments(segments, turns=None)`** turns segments into Lines:
 - drops empty text and segments with no_speech > 0.8 and conf < -1.0;
 - splits at word pauses >= 0.6 s (`LINE_GAP`), snapping the cut to a word start or syllable edge,
   cap 12 s (`LINE_MAX`);
@@ -99,6 +149,10 @@ see the lock or the dict.
 - `_join_fragments` then joins a Line cut inside a Thai word (the next starts with a vowel or mark
   that cannot start a word, or this one ends with a vowel written before its consonant) and a run of
   tiny Lines (<= 3 chars, < 0.6 s apart) with the Line after it, within the 12 s cap.
+- with `turns`, each word takes the speaker who overlaps its last `WORD_TAIL` seconds, a change
+  shorter than `FLIP_MIN` is ignored, segments are also split where the speaker changes (without
+  cutting a Thai word), and each Line carries `who`. Lines of different speakers join only across a
+  cut inside a word.
 
 ## `server.py`
 
@@ -107,10 +161,15 @@ see the lock or the dict.
   0.0.0.0).
 - `Handler.allowed()` answers 403 to any request whose `Host` is not 127.0.0.1, localhost or [::1]
   (DNS rebinding) and to any POST whose `Origin` differs from `Host` (cross-site).
-- JSON API under `/api/*`: state, status, transcribe, cancel, lines, line/add (`after`, or `spk` +
-  `start` + `end`), line/delete, missed/dismiss, speaker, speaker/remove, reset, upload. The JSON
-  POST routes are one-line delegations in the `POST` dict.
-- `/audio/<sid>` has hand-rolled Range support (browser seeking needs it). `/export.{txt,srt,json}`
+- JSON API under `/api/*`: state, status, transcribe (`recordings`), cancel, lines (updates may
+  carry `spk`), line/add (`after`, or `rec` + `start` + `end`), line/delete, missed/dismiss (`rec` +
+  `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
+  `name?`, `split?`, `speaker?`), recording/remove (`id`), reset, upload. The JSON POST routes are
+  in the `POST` dict. `/api/state` returns `recordings`, `speakers`, `lines` and `env`, where
+  `env.diarizer` is `{state, command}`.
+- While a Recording is in a run, `split`, `speaker` and remove on it answer 400 "Stop the
+  transcription first"; `reset` does so during any run.
+- `/audio/<rid>` has hand-rolled Range support (browser seeking needs it). `/export.{txt,srt,json}`
   downloads the transcript.
 - `/api/upload` streams the raw body (name in `?name=`) and accepts audio files or a `.zip` of
   tracks (Craig names them `1-name.flac`; `speaker_name_from` strips the prefix).
@@ -126,4 +185,6 @@ see the lock or the dict.
 - The page is four steps; steps 3 and 4 stay hidden until Lines exist. The review area is one
   `details#review` ("Transcript lines"), closed by default and closed again by `tick()` whenever a
   job ends. Dialogs use one `<dialog>` (`ask`, `tell`), not `confirm()` or `alert()`.
-- `__main__.py`: argparse, builds `Project` and `Job`, starts the server.
+- `__main__.py`: argparse, builds `Project` and `Job`, starts the server and removes leftover split
+  audio. `serve()` handles Ctrl+C, SIGTERM and SIGHUP (unless ignored) by cancelling a running job
+  and waiting up to 5 s; the engine child ignores SIGINT.

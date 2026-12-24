@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import transcribe
+from . import diarize, transcribe
 
 OK = {"ok": True}
 STATIC = {
@@ -18,10 +18,32 @@ STATIC = {
 }
 
 
+BUSY = {"error": "Stop the transcription first"}, 400
+
+
+def update_recording(p, j, b):
+    rid = b.get("id")
+    changes = {k: b[k] for k in ("name", "split", "speaker") if k in b}
+
+    def change():
+        p.update_recording(rid, **changes)
+
+    if "split" not in changes and "speaker" not in changes:
+        change()
+    elif not j.unless_running(rid, change):
+        return BUSY
+    return OK
+
+
+def remove_recording(p, j, b):
+    rid = b.get("id")
+    return OK if j.unless_running(rid, lambda: p.remove_recording(rid)) else BUSY
+
+
 def add_line(p, b):
     line = (
-        p.add_line_at(b.get("spk"), b.get("start"), b.get("end"))
-        if "spk" in b
+        p.add_line_at(b.get("rec"), b.get("start"), b.get("end"))
+        if "rec" in b
         else p.add_line_after(b.get("after"))
     )
     return {"line": line} if line else ({"error": "Could not add a Line there"}, 400)
@@ -36,13 +58,13 @@ POST = {
     "/api/line/delete": lambda p, j, b: p.delete_line(b.get("id")) or OK,
     "/api/line/add": lambda p, j, b: add_line(p, b),
     "/api/missed/dismiss": lambda p, j, b: (
-        p.dismiss_missed(b.get("spk"), b.get("start"), b.get("end")) or OK
+        p.dismiss_missed(b.get("rec"), b.get("start"), b.get("end")) or OK
     ),
     "/api/speaker": lambda p, j, b: p.rename_speaker(b.get("id"), b.get("name")) or OK,
-    "/api/speaker/remove": lambda p, j, b: p.remove_speaker(b.get("id")) or OK,
-    "/api/reset": lambda p, j, b: (
-        ({"error": "Stop the transcription first"}, 400) if j.running else (p.reset() or OK)
-    ),
+    "/api/speaker/merge": lambda p, j, b: p.merge_speakers(b.get("from"), b.get("into")) or OK,
+    "/api/recording": update_recording,
+    "/api/recording/remove": remove_recording,
+    "/api/reset": lambda p, j, b: BUSY if j.running else (p.reset() or OK),
 }
 
 
@@ -114,6 +136,10 @@ class Handler(BaseHTTPRequestHandler):
                     "cuda": transcribe.cuda_count(),
                     "py": sys.version.split()[0],
                     "models": transcribe.model_catalog(self.project.dir),
+                    "diarizer": {
+                        "state": diarize.diarizer_state(self.project.dir),
+                        "command": diarize.install_command(self.project.dir),
+                    },
                 }
                 return self.send_json({**self.project.state(), "env": env})
             if u.path == "/api/status":
@@ -133,8 +159,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
-    def serve_audio(self, sid):
-        a = self.project.audio(unquote(sid))
+    def serve_audio(self, rid):
+        a = self.project.audio(unquote(rid))
         if not a:
             return self.send_bytes(404, b"No such audio", "text/plain")
         path, mime = a

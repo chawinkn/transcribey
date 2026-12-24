@@ -32,7 +32,7 @@
           <span class="num">1</span>
           Add your recording
         </h2>
-        <p class="sub">Add one audio file for each person. Each file becomes one speaker.</p>
+        <p class="sub">Add your audio files. Name each recording and say who speaks in it.</p>
         <div class="drop" id="drop">
           <div class="wave" id="wave" aria-hidden="true"></div>
           Drop audio files here, or a Craig
@@ -65,7 +65,7 @@
           Make the transcript
         </h2>
         <p class="sub">
-          Whisper, a speech-to-text model, listens to each person and writes down what they said.
+          Whisper, a speech-to-text model, listens to each recording and writes down what was said.
           <br />
           Everything runs on this computer. The model downloads once, the first time you use it.
         </p>
@@ -112,11 +112,8 @@
               </button>
               <div id="tip-model" class="tip" popover style="position-anchor: --tip-model">
                 Bigger models are more accurate but slower. Each model downloads once, the first
-                time you use it. The Thai models
-                <code>Typhoon</code>
-                and
-                <code>Pathumma</code>
-                need a one-time install step first; the app shows the command when you pick one.
+                time you use it. The Thai models need a one-time install step first; the app shows
+                the command when you pick one.
               </div>
             </div>
             <select id="model"></select>
@@ -243,6 +240,7 @@
           <b>reviewed</b>
           when a line is right. Changes save automatically.
         </p>
+        <div class="people" id="speakers"></div>
         <details id="review">
           <summary>
             Transcript lines
@@ -354,7 +352,7 @@
         </h2>
         <p class="sub">
           Each line looks like
-          <code>[time] Person: words</code>
+          <code>[time] Speaker: words</code>
           with everyone merged in time order.
           <br />
           Your work is also kept in the
