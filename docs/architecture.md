@@ -108,7 +108,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   Face cache snapshot that holds every file (`cached_dir()`; the Docker image ships `large-v3`
   there). `model_state()` is installed when there is such a folder.
 - `model_catalog(data_dir)` is sent to the page in `/api/state` `env.models`, with each model's
-  `state`, `terms` and `removable` (it has a folder in the data folder).
+  `state`, `terms` and `removable` (it has a folder in the data folder). A Thai model also has
+  `vocabulary_max`, the vocabulary characters it uses.
 - `Installs(data_dir, job)` runs downloads on one worker thread; the rest wait in a queue. A name is
   a model's, or `diarizer`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
   `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`,
@@ -185,9 +186,12 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `WhisperModel.transcribe`. Whisper writes at most 224 tokens per window, and 30 seconds of Thai
   can need more. The Thai models write no time marks, so the plain reader can end a window inside a
   word. The batched pipeline ends a window at a pause where there is one, and cuts speech without a
-  pause at the 15 s limit. It gets the vocabulary as `hotwords` only, because it also puts
-  `initial_prompt` into every window, which leaves less room for the text. It decodes each window
-  once, without the retries of the plain reader.
+  pause at the 15 s limit. It decodes each window once, without the retries of the plain reader.
+  Both readers get the vocabulary as `hotwords` only: with `initial_prompt` too, a window's prompt
+  holds it twice, and a general model then stops with an error on a long list. A Thai model gets
+  only the whole terms at the start of the list that fit in its `vocabulary_max` characters
+  (without a comma, the list is cut at that length), because a longer list garbles its text. With a
+  `vocabulary_max` of 0, it gets no vocabulary. The run record keeps the full list.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 

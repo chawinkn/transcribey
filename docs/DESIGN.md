@@ -212,6 +212,8 @@ At 640px and below, the header is hidden. Each row puts the name and note on the
 
 The speaker splitting download under a split Recording uses the same buttons and states, with a 160px progress bar. Next to **Download speaker splitting**, a sentence says that the app cannot verify the sherpa-onnx program.
 
+Under the names and terms field, a muted `role="status"` hint appears when the list is longer than a Thai model uses, or when the model does not use the list.
+
 ### Speakers panel
 
 In step 3, above the lines, shown once there are lines. One row per Speaker who has Lines: colour dot, name field, line count pill, Recording names (cut with an ellipsis), ▶ sample, and a **Same person as…** select when another Speaker has Lines. A merge, from the select or by typing an existing name, asks first. The sample plays the Line closest to 5 seconds and does not auto-advance.

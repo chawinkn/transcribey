@@ -96,7 +96,7 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 2. **Make the transcript.**
    - Under **Speech model**, click **Download** on a model, or **Use** on one that you have. See [Choosing a model](#choosing-a-model).
    - Pick the language and device, then click **Start transcribing**.
-   - Optionally add vocabulary hints to guide spelling for names and technical terms.
+   - Optionally add vocabulary hints to guide spelling for names and technical terms. OpenThai and Pathumma use only the first 100 characters, and Typhoon does not use the list.
    - Progress, estimated remaining time, and recent lines stream live.
 
    ![Make the transcript](docs/images/make-transcript.png)

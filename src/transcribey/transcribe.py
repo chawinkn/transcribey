@@ -280,6 +280,14 @@ def _split_segments(segments, turns):
                 yield _line(start, end, part, sum(logs) / len(logs), words[lo:hi], speaker)
 
 
+def _leading_terms(vocabulary, limit):
+    """The whole comma-separated terms at the start that fit in limit characters."""
+    if len(vocabulary) <= limit:
+        return vocabulary
+    comma = vocabulary.rfind(",", 0, limit + 1)
+    return vocabulary[: comma if comma > 0 else limit]
+
+
 class WhisperEngine:
     def __init__(self, model_name, prefer_cpu, on_status):
         self.model_name = model_name
@@ -359,10 +367,12 @@ class WhisperEngine:
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
         # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more. The Thai
         # models write no time marks, so the plain reader can end a window inside a word; the
-        # batched one ends it at a pause where there is one. It puts both initial_prompt and
-        # hotwords into every window, so it gets only hotwords to leave room for the text.
-        reader, reader_options = self._model, dict(initial_prompt=prompt or None)
-        if Path(self.model_name).name in models.THAI_MODELS:
+        # batched one ends it at a pause where there is one. The vocabulary goes into hotwords
+        # only: with initial_prompt too, a window's prompt holds it twice.
+        reader, reader_options = self._model, {}
+        name = Path(self.model_name).name
+        if name in models.THAI_MODELS:
+            prompt = _leading_terms(prompt, models.MODEL_INFO[name]["vocabulary_max"])
             from faster_whisper import BatchedInferencePipeline
 
             reader = BatchedInferencePipeline(self._model)
