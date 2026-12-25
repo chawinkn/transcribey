@@ -11,7 +11,7 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 from . import server, transcribe
-from .project import Project, remove_split_audio
+from .project import FolderInUse, Project, remove_split_audio
 
 
 def _interrupt(*_):
@@ -32,10 +32,7 @@ def serve(httpd, job):
     except KeyboardInterrupt:
         for number in [signal.SIGINT, *stops]:
             signal.signal(number, signal.SIG_IGN)
-        if job.running:
-            job.cancel()
-            job.wait(5)
-        httpd.installs.close()
+        server.stop_work(httpd, job)
         print("\nBye.")
 
 
@@ -55,14 +52,23 @@ def main():
     )
     args = ap.parse_args()
     transcribe.add_nvidia_dll_dirs()
-    proj = Project(Path(args.data).resolve())
+    data = Path(args.data).resolve()
+    try:
+        proj = Project(data)
+    except FolderInUse as e:
+        sys.exit(f"{e} To run two at once, give each its own folder with --data.")
+    except OSError as e:
+        sys.exit(
+            f"Could not open the data folder {data} ({e}). "
+            "Check that you can read and write it, then start Transcribey again."
+        )
     job = transcribe.Job(proj)
     try:
         httpd = server.make_server(args.host, args.port, proj, job)
     except OSError as e:
         sys.exit(
             f"Could not start on port {args.port} ({e}). "
-            f"Another copy may be running; try --port {args.port + 1}"
+            f"Another program may be using it; try --port {args.port + 1}"
         )
     remove_split_audio(proj.dir)
     url = f"http://127.0.0.1:{args.port}"

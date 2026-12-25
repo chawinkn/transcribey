@@ -10,9 +10,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeEngine, seg, upload, wav
+from helpers import FakeEngine, hold_open, seg, upload, wav
 
-from transcribey import __main__, diarize, server
+from transcribey import __main__, diarize, project, server
 from transcribey.project import Project
 from transcribey.transcribe import (
     Job,
@@ -158,6 +158,24 @@ class ServerTest(unittest.TestCase):
             job.wait(10)
         self.assertEqual(self.post("/api/recording/remove", {"id": a}), ok)
 
+    def test_the_page_is_told_about_an_unreadable_project_file(self):
+        self.assertIsNone(self.state()["notice"])
+        self.assertIsNone(self.state()["kept_audio"])
+        self.assertIsNone(self.state()["kept_projects"])
+        self.srv.project.notice = "kept as project.broken.json"
+        self.assertEqual(self.state()["notice"], "kept as project.broken.json")
+
+    def test_a_held_audio_file_is_reported(self):
+        p = self.srv.project
+        upload(p, "a.wav", wav()), upload(p, "b.wav", wav())
+        a, b = [r["id"] for r in p.state()["recordings"]]
+        left = (200, {"ok": True, "left": str(p.dir / "audio")})
+        with mock.patch.object(project, "DELETE_WAIT", 0, create=True):
+            with hold_open({f"{a}.wav", f"{b}.wav"}):
+                self.assertEqual(self.post("/api/recording/remove", {"id": a}), left)
+                self.assertEqual(self.post("/api/reset", {}), left)
+        self.assertEqual(self.post("/api/reset", {}), (200, {"ok": True}))
+
     def test_install_routes(self):
         env = self.state()["env"]
         self.assertEqual(env["diarizer"]["size"], diarize.SIZE)
@@ -177,6 +195,11 @@ class ServerTest(unittest.TestCase):
         folder.mkdir(parents=True)
         self.assertEqual(self.post("/api/install/remove", {"name": "typhoon"}), (200, {"ok": True}))
         self.assertFalse(folder.exists())
+
+    def test_state_says_whether_the_app_is_packaged(self):
+        self.assertIs(self.state()["env"]["packaged"], False)
+        with mock.patch.object(sys, "frozen", True, create=True):
+            self.assertIs(self.state()["env"]["packaged"], True)
 
     def test_recording_and_speaker_routes(self):
         p = self.srv.project

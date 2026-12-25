@@ -41,9 +41,28 @@ Tuned for **Thai and English**, including mixed speech:
 
 ## Getting started
 
-Run Transcribey via Docker (bundles `large-v3`) or with Python directly. After it starts, you download speech models and speaker splitting from the page.
+Install the Windows app, run Transcribey via Docker (bundles `large-v3`), or run it with Python directly. After it starts, you download speech models and speaker splitting from the page.
 
-### Option 1: Docker
+### Option 1: Windows app
+
+The app runs in its own window. It doesn't need Python, Docker, a browser tab, a terminal, or administrator rights. It needs 64-bit Windows with Microsoft Edge WebView2, which most computers already have.
+
+1. On the [Releases page](https://github.com/chawinkn/transcribey/releases), find the newest `Transcribey-<version>-windows-x64-setup.exe`, and download it. If the page has no such file, the Windows app has no public release: use [Docker](#option-2-docker) or Python instead.
+2. Run the file. The installer isn't signed, so Windows SmartScreen can show **Windows protected your PC**, which means that Windows doesn't know the publisher. If you downloaded the file from the Releases page, click **More info**, and then click **Run anyway**.
+3. Open **Transcribey** from the Start menu.
+
+Your recordings, transcripts, models, and NVIDIA files are in `%LOCALAPPDATA%\Transcribey`. Uninstalling Transcribey keeps this folder. To delete your data too, delete the folder after you uninstall: paste `%LOCALAPPDATA%` into the File Explorer address bar, and then delete `Transcribey`.
+
+The setup file holds nothing from NVIDIA, so the app first uses the processor. If you have an NVIDIA graphics card, you can add the card's files:
+
+1. In step 2, below **Use**, click **Download NVIDIA files**. The download is 0.6 GB, takes 0.8 GB of disk space, and needs 1.5 GB free while it installs.
+2. Start a transcription. You don't need to restart the app.
+
+The page offers the files only for a card with compute capability 7.0 or later (GeForce GTX 16 series, RTX 20 series, or newer), at least 2 GB of graphics memory, and driver 528.33 or later. With less than 5.5 GB of graphics memory, the large models (Large v3, Typhoon, and Pathumma) don't fit, so the app starts with Whisper Small. The files are [NVIDIA's cuBLAS package](https://pypi.org/project/nvidia-cublas-cu12/), under [NVIDIA's license](https://docs.nvidia.com/cuda/eula/index.html). To delete them, click the trash icon below **Use**.
+
+The app has no password. While it runs, other people who are signed in to the same computer can open its address, and they can read, change, and delete your recordings and transcripts.
+
+### Option 2: Docker
 
 Prerequisites: [Docker](https://docs.docker.com/get-docker/), plus an NVIDIA GPU with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) for GPU acceleration.
 
@@ -60,7 +79,7 @@ Open http://127.0.0.1:8765. Transcripts persist in the `transcribey_data` volume
 > [!IMPORTANT]
 > Keep `127.0.0.1:` in `-p`. The server has no authentication; exposing it to other interfaces lets anyone on your network access your transcripts.
 
-### Option 2: Python
+### Option 3: Python
 
 Prerequisites: [Python](https://www.python.org/downloads/) 3.9+ (and CUDA 12 drivers for NVIDIA GPU acceleration).
 
@@ -177,7 +196,7 @@ Limits:
 
 - It finds at most eight speakers, and you can't tell it how many there are.
 - When two people talk at the same time, the line goes to one of them.
-- It's tested on Linux only. The installer also picks builds for macOS and Windows, which are untested.
+- It's tested on Linux, and on Windows with two synthetic voices. The installer also picks a build for macOS, which is untested.
 
 ## Development
 
@@ -191,6 +210,8 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 | Path | Purpose |
 |---|---|
 | `src/transcribey/__main__.py` | CLI entry point and server startup |
+| `src/transcribey/desktop.py` | Entry point of the Windows app |
+| `packaging/` | Windows app: PyInstaller spec, installer script, audio-only FFmpeg build, and tests |
 | `src/transcribey/project.py` | State persistence, review rules, exports |
 | `src/transcribey/transcribe.py` | Engine worker, Whisper loading, background jobs |
 | `src/transcribey/server.py` | HTTP server, API routes, Range audio streaming |
@@ -201,6 +222,7 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 | `src/transcribey/convert_weights.py` | Converts a downloaded model for the app |
 | `src/transcribey/convert_model.py` | Command that converts any Whisper model |
 | `src/transcribey/diarize.py` | Speaker splitting: runs the sherpa-onnx tool |
+| `src/transcribey/nvidia.py` | NVIDIA files of the Windows app: which card, which files, loading them |
 | `src/transcribey/install_diarizer.py` | Speaker splitting installer |
 
 Static files in `static/` reload on browser refresh. Python changes require restarting the server.
@@ -209,12 +231,16 @@ Static files in `static/` reload on browser refresh. Python changes require rest
 
 - **No NVIDIA graphics card found**: Ensure the card supports CUDA 12 and drivers are installed. With Docker, verify `--build-arg GPU=1` and `--gpus all`.
 - **GPU out of memory**: Transcribey automatically falls back to CPU. To stay on GPU, pick `large-v3-turbo` or `medium`.
-- **Port already in use**: Start with `--port 8766` or adjust Docker port mapping (`-p 127.0.0.1:8766:8765`).
+- **Port already in use**: Another program uses the port. Start with `--port 8766` or adjust Docker port mapping (`-p 127.0.0.1:8766:8765`).
+- **Another Transcribey is already using the folder**: Only one copy at a time can use a data folder, so that two copies don't overwrite each other's work. Use the copy that's running, or close it and start again. To run two at once, give the second one its own folder and port: `transcribey --data OTHER_FOLDER --port 8766`.
+- **The saved project could not be read**: Transcribey starts an empty project and keeps the old file as `project.broken-TIME.json` in the data folder. The audio copies stay in `audio/`, also when you click **Start over**.
 - **Reset data**: Click **Start over** in the UI, delete `transcribey_work/`, or remove the Docker volume (`docker volume rm transcribey_data`).
 
 ## Credits
 
 Self-hosted fonts under SIL Open Font License 1.1: [Inter](https://rsms.me/inter/), [Noto Sans Thai](https://fonts.google.com/noto/specimen/Noto+Sans+Thai), and [JetBrains Mono](https://www.jetbrains.com/lp/mono/). See `src/transcribey/static/FONTS-LICENSE.txt`.
+
+The Windows app uses [FFmpeg](https://ffmpeg.org), under the [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html). Each release attaches the FFmpeg and [PyAV](https://github.com/PyAV-Org/PyAV) source that the app was built from.
 
 Speaker splitting downloads these at install time:
 

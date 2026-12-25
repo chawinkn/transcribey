@@ -2,10 +2,18 @@ import io
 import os
 import time
 import wave
+from pathlib import Path
+from unittest import mock
 
+from transcribey import project
 from transcribey.transcribe import (
     ProcessEngine,
 )
+
+if os.name == "nt":
+    # an open lock file stops Windows from deleting a test's temporary folder; OneCopyTest tests
+    # the lock in processes of their own, which do not import this module
+    project.lock_folder = lambda folder: folder.mkdir(parents=True, exist_ok=True)
 
 
 def wav(seconds=0.2):
@@ -106,3 +114,16 @@ def w(text, start, end, prob=0.9):
 
 def pw(text, prob=0.9):
     return {"text": text, "prob": prob}
+
+
+def hold_open(names):
+    """A patch that makes deleting the files of these names fail, as Windows does for a file that
+    is open. The set can change while the patch is on."""
+    unlink = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path.name in names:
+            raise PermissionError(13, "The file is in use", str(path))
+        unlink(path, *args, **kwargs)
+
+    return mock.patch.object(Path, "unlink", held)

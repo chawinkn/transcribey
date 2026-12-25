@@ -202,6 +202,11 @@ def cached_dir(source):
     """The folder in the Hugging Face cache, shared with other programs, that holds every file of
     the source, or None."""
     try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+
+        if not Path(HF_HUB_CACHE, "models--" + source["repo"].replace("/", "--")).is_dir():
+            return None
+        # this import is slow, and the page asks for this at its start
         from huggingface_hub import try_to_load_from_cache
 
         found = [try_to_load_from_cache(source["repo"], file) for file in source["files"]]

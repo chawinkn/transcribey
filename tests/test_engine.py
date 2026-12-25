@@ -1,5 +1,5 @@
-import functools
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -79,8 +79,6 @@ class ModelCatalogTest(unittest.TestCase):
             self.assertEqual(models.model_state(d, "openthai"), "installed")
 
     def test_the_cached_folder_needs_every_file(self):
-        from huggingface_hub import try_to_load_from_cache
-
         source = {"repo": "someone/model", "files": {"model.bin": (), "config.json": ()}}
         self.cache.stop()
         with tempfile.TemporaryDirectory() as tmp:
@@ -90,8 +88,7 @@ class ModelCatalogTest(unittest.TestCase):
             (repo / "refs").mkdir()
             (repo / "refs" / "main").write_text("abc")
             (snapshot / "model.bin").write_bytes(b"")
-            fake = functools.partial(try_to_load_from_cache, cache_dir=tmp)
-            with mock.patch("huggingface_hub.try_to_load_from_cache", fake):
+            with mock.patch("huggingface_hub.constants.HF_HUB_CACHE", tmp):
                 self.assertIsNone(models.cached_dir(source))
                 (snapshot / "config.json").write_bytes(b"")
                 self.assertEqual(models.cached_dir(source), snapshot)
@@ -312,6 +309,40 @@ class ProcessEngineTest(unittest.TestCase):
         self.assertEqual(
             next(engine.transcribe("a.wav", "th", "")[1])["text"].split()[2:], ["line", "0"]
         )
+
+
+class StartTest(unittest.TestCase):
+    def test_answering_the_page_loads_none_of_the_engine(self):
+        code = """
+import sys, tempfile, threading, urllib.request
+from transcribey import server, transcribe
+from transcribey.project import Project
+
+with tempfile.TemporaryDirectory() as data:
+    project = Project(data)
+    httpd = server.make_server("127.0.0.1", 0, project, transcribe.Job(project))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/api/state"
+    urllib.request.urlopen(url, timeout=30).read()
+    httpd.shutdown()
+heavy = (
+    "faster_whisper",
+    "ctranslate2",
+    "av",
+    "numpy",
+    "onnxruntime",
+    "huggingface_hub.file_download",
+)
+print([name for name in heavy if name in sys.modules])
+"""
+        src = Path(models.__file__).resolve().parents[1]
+        env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1", "PYTHONPATH": str(src)}
+        with tempfile.TemporaryDirectory() as cache:
+            env["HF_HUB_CACHE"] = cache
+            done = subprocess.run(
+                [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+            )
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr)
 
 
 if __name__ == "__main__":

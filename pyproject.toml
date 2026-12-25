@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "transcribey"
-version = "0.12.3"
+version = "0.13.0"
 description = "Turn multi-track or single-speaker audio into an accurate, speaker-labelled, reviewable transcript, entirely on your own computer."
 readme = "README.md"
 license = "MIT"
@@ -14,6 +14,7 @@ dependencies = ["faster-whisper"]
 [project.optional-dependencies]
 gpu = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]
 convert = ["ctranslate2", "transformers", "torch"]
+desktop = ["pywebview==6.2.1", "pyinstaller==6.22.3"]
 dev = ["ruff==0.17.1"]
 
 [project.scripts]
