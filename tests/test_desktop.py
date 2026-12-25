@@ -14,7 +14,7 @@ from unittest import mock
 from helpers import FakeEngine
 
 from transcribey import desktop, transcribe
-from transcribey.project import Project
+from transcribey.project import FolderInUse, Project
 
 
 class ListenTest(unittest.TestCase):
@@ -72,6 +72,16 @@ class RunTest(unittest.TestCase):
         desktop.server.stop_work.assert_called_once()
         form_closing.__iadd__.assert_called_once()
         self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "-1")
+
+
+class FolderInUseTest(unittest.TestCase):
+    def test_a_folder_in_use_gives_a_message_and_no_window(self):
+        webview, error = mock.MagicMock(), FolderInUse("Another Transcribey is already using it.")
+        with mock.patch.dict(os.environ), mock.patch.object(desktop, "_message") as message:
+            with mock.patch.object(desktop, "Project", side_effect=error):
+                desktop.run(webview, Path("data"))
+        message.assert_called_once_with(str(error), 0)
+        webview.create_window.assert_not_called()
 
 
 class CloseTest(unittest.TestCase):

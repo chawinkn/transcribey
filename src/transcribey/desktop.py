@@ -14,7 +14,7 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 from . import convert_weights, installs, server, transcribe
-from .project import Project, remove_split_audio
+from .project import FolderInUse, Project, remove_split_audio
 
 TITLE = "Transcribey"  # also the mutex name, which installer.iss names as AppMutex
 PORT = 48765  # fixed, because the page's localStorage belongs to the port
@@ -168,7 +168,11 @@ def run(webview, data):
     # TODO: remove when the app can download the NVIDIA files, which the package does not hold
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     transcribe.add_nvidia_dll_dirs()
-    project = Project(data)
+    try:
+        project = Project(data)
+    except FolderInUse as e:  # a copy that is not this app, which the mutex cannot see
+        _message(str(e), 0)
+        return
     job = transcribe.Job(project)
     httpd = listen(project, job)
     remove_split_audio(project.dir)

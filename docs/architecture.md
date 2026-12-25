@@ -291,6 +291,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   focus from the field in use so that its name saves, waits `SAVE_SECONDS` for the page to save, and
   then destroys the window. The handler is on the form's `FormClosing`, so that a Windows shutdown
   or log-off closes at once.
+- When another process holds the data folder (the `transcribey` command pointed at it), `run()`
+  shows why in a message box and opens no window.
 - `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
   in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
   setup file, which leaves the data folder alone on uninstall.
