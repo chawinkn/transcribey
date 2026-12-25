@@ -37,8 +37,34 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Restore the audio-only PyAV
+        id: media
+        uses: actions/cache@v4
+        with:
+          path: build/media/dist
+          key: media-py312-${{ hashFiles('packaging/media/build.py', 'packaging/media/requirements.txt') }}
+      - name: Build the audio-only PyAV
+        if: steps.media.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          python packaging/media/build.py || exit /b 1
       - run: pip install ".[desktop]"
+      - name: Record how the official PyAV decodes each format
+        run: |
+          python -m venv build/reference
+          build/reference/Scripts/python -m pip install -q -r packaging/media/reference.txt
+          $env:PYTHONPATH = "src"
+          build/reference/Scripts/python packaging/check_media.py make build/samples
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install the audio-only PyAV
+        run: pip install --force-reinstall --no-deps (Get-Item build/media/dist/*.whl).FullName
+      - name: Compare decoding and pause detection
+        run: python packaging/check_media.py check build/samples
       - run: pyinstaller packaging/transcribey.spec
+      - name: Check that the app holds the audio-only PyAV
+        run: python packaging/check_media.py packaged dist/Transcribey
       - name: Build the installer
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.version.outputs.version }}" packaging\installer.iss
@@ -46,18 +72,16 @@ jobs:
       - name: Report the size and enforce the limit
         run: |
           $setup = Get-Item "dist/Transcribey-${{ steps.version.outputs.version }}-windows-x64-setup.exe"
-          "Setup file: {0:N1} MB" -f ($setup.Length / 1MB)
+          "Setup file: {0:N1} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length
           $all = Get-ChildItem dist/Transcribey -Recurse -File | Measure-Object Length -Sum
           "Unpacked: {0:N1} MB" -f ($all.Sum / 1MB)
-          Get-ChildItem dist/Transcribey/_internal | ForEach-Object {
-            $bytes = (Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum
-            [pscustomobject]@{ MB = [math]::Round($bytes / 1MB, 1); Name = $_.Name }
-          } | Sort-Object MB -Descending | Select-Object -First 15 | Format-Table -AutoSize
-          if ($setup.Length -gt 80MB) {
-            "::error::The setup file is over 80 MB. Exclude what the app does not use in packaging/transcribey.spec."
+          python packaging/report_size.py dist/Transcribey
+          if ($setup.Length -gt 45MB) {
+            "::error::The setup file is over 45 MB. Exclude what the app does not use in packaging/transcribey.spec."
             exit 1
           }
-      - name: Install WebView2 if it is missing
+      - &webview2
+        name: Install WebView2 if it is missing
         run: |
           $key = "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           $paths = "HKLM:\SOFTWARE\WOW6432Node\$key", "HKCU:\SOFTWARE\$key"
@@ -65,8 +89,13 @@ jobs:
             Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile webview2.exe
             Start-Process .\webview2.exe -ArgumentList "/silent", "/install" -Wait
           }
+      - name: Download the real NVIDIA files and load them
+        timeout-minutes: 20
+        run: python packaging/check_nvidia.py "$env:RUNNER_TEMP\nvidia"
       - name: Test the installed app
         timeout-minutes: 25
+        env:
+          NVIDIA_FILES: ${{ runner.temp }}\nvidia
         run: python packaging/smoke_test.py dist/Transcribey-${{ steps.version.outputs.version }}-windows-x64-setup.exe
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -79,10 +108,36 @@ jobs:
           name: installer
           path: dist/Transcribey-${{ steps.version.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources
+          path: build/media/dist/*.tar.*
+          if-no-files-found: error
+
+  # downloads several GB, so a pull request runs it only with the label
+  convert:
+    if: >-
+      github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+      || contains(github.event.pull_request.labels.*.name, 'test-conversion')
+    needs: installer
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - *webview2
+      - name: Test the download and conversion of a model
+        timeout-minutes: 50
+        run: python packaging/smoke_test.py (Get-Item Transcribey-*-setup.exe).FullName typhoon
 
   release:
     if: github.ref_type == 'tag'
-    needs: installer
+    needs: [installer, convert]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -90,7 +145,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: sources
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" *.exe --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          notes="The Windows app uses [FFmpeg](https://ffmpeg.org) under the LGPL 2.1 or later. The source that it was built from is attached to this release."
+          gh release create "$GITHUB_REF_NAME" *.exe *.tar.* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "$notes" --generate-notes

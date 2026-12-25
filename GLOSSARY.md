@@ -48,6 +48,10 @@ _Avoid_: Quality (that is the rating, not the model), engine
 A Whisper model fine-tuned for Thai, offered as an optional alternative to the general Whisper models. Some are converted on this machine after the download.
 _Avoid_: Fine-tuned model, custom model
 
-**Installed** (of a Speech model or speaker splitting):
+**NVIDIA files**:
+The libraries from NVIDIA that the Windows app downloads to use an NVIDIA graphics card. They are not part of the setup file.
+_Avoid_: CUDA, GPU files, drivers (the driver is separate, and comes with the card)
+
+**Installed** (of a Speech model, speaker splitting, or the NVIDIA files):
 Present on this machine and ready to use. A listed Speech model that is not installed cannot be chosen for a transcription run, and a full run that includes a Split Recording cannot start until speaker splitting is installed.
 _Avoid_: Downloaded, converted

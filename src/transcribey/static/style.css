@@ -1169,7 +1169,21 @@ button.pearl {
   border-width: 0 0 2.5px 2.5px;
   rotate: -45deg;
 }
-.mrow button.trash {
+#nvidia {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.nvline {
+  flex-basis: 100%;
+}
+#nvidia progress {
+  inline-size: 200px;
+}
+.mrow button.trash,
+#nvidia button.trash {
   display: grid;
   place-items: center;
   width: 36px;
@@ -1179,7 +1193,9 @@ button.pearl {
   color: var(--faint);
 }
 .mrow button.trash:hover:not(:disabled),
-.mrow button.trash:focus-visible {
+.mrow button.trash:focus-visible,
+#nvidia button.trash:hover:not(:disabled),
+#nvidia button.trash:focus-visible {
   color: var(--bad);
   background: var(--badbg);
 }

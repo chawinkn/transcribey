@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import diarize, installs, models, transcribe
+from . import diarize, installs, models, nvidia, transcribe
 
 OK = {"ok": True}
 STATIC = {
@@ -36,9 +36,16 @@ def update_recording(p, j, b):
     return OK
 
 
+def deleted(left):
+    """The reply to a delete; "left" is the folder of an audio copy that is still there."""
+    return {**OK, "left": left} if left else OK
+
+
 def remove_recording(p, j, b):
-    rid = b.get("id")
-    return OK if j.unless_running(rid, lambda: p.remove_recording(rid)) else BUSY
+    rid, left = b.get("id"), []
+    if not j.unless_running(rid, lambda: left.append(p.remove_recording(rid))):
+        return BUSY
+    return deleted(left[0])
 
 
 def add_line(p, b):
@@ -58,6 +65,18 @@ def set_separate(p, b):
     return OK
 
 
+def nvidia_env(data):
+    return {
+        "state": nvidia.state(data),
+        "size": nvidia.SIZE,
+        "disk": nvidia.DISK,
+        "need": nvidia.NEED + installs.SPARE,
+        "small_card": nvidia.small_card(),
+        # files of another version, which the page can still delete
+        "old": nvidia.folder(data).is_dir() and not nvidia.installed(data),
+    }
+
+
 # JSON POST routes: path -> (project, job, body) -> response, or (response, status code).
 # Mutators return None.
 POST = {
@@ -74,7 +93,7 @@ POST = {
     "/api/speaker/merge": lambda p, j, b: p.merge_speakers(b.get("from"), b.get("into")) or OK,
     "/api/recording": update_recording,
     "/api/recording/remove": remove_recording,
-    "/api/reset": lambda p, j, b: BUSY if j.running else (p.reset() or OK),
+    "/api/reset": lambda p, j, b: BUSY if j.running else deleted(p.reset()),
 }
 
 
@@ -170,13 +189,19 @@ class Handler(BaseHTTPRequestHandler):
                     "cuda": transcribe.cuda_count(),
                     "py": sys.version.split()[0],
                     "packaged": getattr(sys, "frozen", False),
+                    "nvidia": nvidia_env(self.project.dir),
                     "models": models.model_catalog(self.project.dir),
                     "diarizer": {
                         "state": diarize.diarizer_state(self.project.dir),
                         "size": diarize.SIZE,
                     },
                 }
-                return self.send_json({**self.project.state(), "env": env})
+                kept = {
+                    "notice": self.project.notice,
+                    "kept_audio": self.project.kept_audio(),
+                    "kept_projects": self.project.kept_projects(),
+                }
+                return self.send_json({**self.project.state(), **kept, "env": env})
             if u.path == "/api/installs":
                 return self.send_json({"items": self.server.installs.status()})
             if u.path == "/api/status":

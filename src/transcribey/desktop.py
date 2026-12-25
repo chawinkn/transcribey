@@ -14,15 +14,20 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 from . import convert_weights, installs, server, transcribe
-from .project import Project, remove_split_audio
+from .project import FolderInUse, Project, remove_split_audio
 
 TITLE = "Transcribey"  # also the mutex name, which installer.iss names as AppMutex
 PORT = 48765  # fixed, because the page's localStorage belongs to the port
 SAVE_SECONDS = 2
+PAGE_SECONDS = 5  # for the page to say whether edits are unsaved
+# the page cancels its own beforeunload while the server has not confirmed an edit
+UNSAVED = '!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))'
+UNSAVED_QUESTION = "Some edits are not saved yet, and closing now loses them. Close anyway?"
 WAIT_SECONDS = 15  # for another copy that is starting or closing
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 MB_OKCANCEL, MB_YESNO, MB_ICONWARNING = 0x1, 0x4, 0x30
 MB_DEFBUTTON2, MB_TASKMODAL = 0x100, 0x2000
+MB_SETFOREGROUND, MB_TOPMOST = 0x10000, 0x40000
 IDOK, IDYES = 1, 6
 
 
@@ -73,8 +78,9 @@ def _show_other():
     hwnd = user32.FindWindowExW(None, None, None, TITLE)
     while hwnd:
         user32.GetClassNameW(hwnd, kind, 256)
-        # a folder window or a message box can have the same title
-        if kind.value.startswith("WindowsForms") and user32.IsWindowVisible(hwnd):
+        # a folder window can have the same title; a message box with it is the app's own
+        ours = kind.value.startswith("WindowsForms") or kind.value == "#32770"
+        if ours and user32.IsWindowVisible(hwnd):
             if user32.IsIconic(hwnd):  # restoring a maximized window would shrink it
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
             user32.SetForegroundWindow(hwnd)
@@ -123,26 +129,45 @@ def listen(project, job):
 
 def close_handler(window, job, downloads):
     """What to do when the window is about to close: False keeps it open."""
-    confirmed = False
+    state = "open"  # then "saving" while the page saves, and "closing"
+
+    def unsaved():
+        """False only when the page says so: a page that does not answer counts as unsaved."""
+        answer = []
+        look = threading.Thread(
+            target=lambda: answer.append(window.evaluate_js(UNSAVED)), daemon=True
+        )
+        look.start()
+        look.join(PAGE_SECONDS)
+        return answer != [False]
 
     def destroy_later():
+        nonlocal state
         # a name saves when its field loses focus; run_js waits for the page, so not on this thread
         blur = ("document.activeElement?.blur()",)
         threading.Thread(target=window.run_js, args=blur, daemon=True).start()
         time.sleep(SAVE_SECONDS)
+        if unsaved():
+            window.show()
+            # no window owns the box, so without these the app's own window can cover it
+            front = MB_SETFOREGROUND | MB_TOPMOST
+            if _message(UNSAVED_QUESTION, MB_YESNO | MB_DEFBUTTON2 | front) != IDYES:
+                state = "open"
+                return
+        state = "closing"
         window.destroy()
 
     def closing():
-        nonlocal confirmed
-        if confirmed:
-            return True
+        nonlocal state
+        if state != "open":
+            return state == "closing"
         busy = job.running or any(
             item["phase"] in installs.ACTIVE for item in downloads.status().values()
         )
         question = "A transcription or download is still running. Close Transcribey and stop it?"
         if busy and _message(question, MB_YESNO | MB_DEFBUTTON2) != IDYES:
             return False
-        confirmed = True
+        state = "saving"
         # the page saves an edit shortly after the typing stops, so it stays alive for a moment
         window.hide()
         threading.Thread(target=destroy_later, daemon=True).start()
@@ -164,11 +189,36 @@ def form_closing(closing):
     return handle
 
 
+def fitted(width, height, area):
+    """(x, y, width, height) of a window no larger than `area`, centered in it."""
+    width, height = min(width, area.Width), min(height, area.Height)
+    return area.X + (area.Width - width) // 2, area.Y + (area.Height - height) // 2, width, height
+
+
+def fit_to_screen(form):
+    from System.Windows.Forms import Screen  # pythonnet, which pywebview loads on Windows
+
+    # pywebview neither limits the window to the screen nor centers it
+    area = Screen.FromControl(form).WorkingArea
+    form.SetBounds(*fitted(form.Width, form.Height, area))
+
+
 def run(webview, data):
-    # TODO: remove when the app can download the NVIDIA files, which the package does not hold
-    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     transcribe.add_nvidia_dll_dirs()
-    project = Project(data)
+    try:
+        project = Project(data)
+    except FolderInUse as e:  # a copy that is not this app, which the mutex cannot see
+        _message(str(e), 0)
+        return
+    except OSError as e:
+        _message(
+            f"Transcribey can't open {e.filename or data} ({e.strerror or e}). Another program "
+            "may be using it, or you may not have permission to change it. Close other programs "
+            "or check the file's permissions, and then open Transcribey again. The file was not "
+            "changed.",
+            0,
+        )
+        return
     job = transcribe.Job(project)
     httpd = listen(project, job)
     remove_split_audio(project.dir)
@@ -179,15 +229,16 @@ def run(webview, data):
             f"http://127.0.0.1:{httpd.server_address[1]}",
             width=1100,
             height=800,
-            min_size=(480, 600),
+            min_size=(480, 400),
             text_select=True,
         )
         closing = form_closing(close_handler(window, job, httpd.installs))
 
-        def watch_closing():
+        def prepare_window():
             window.native.FormClosing += closing
+            fit_to_screen(window.native)
 
-        window.events.before_show += watch_closing  # the native window exists and is not shown
+        window.events.before_show += prepare_window  # the native window exists and is not shown
         webview.settings["ALLOW_DOWNLOADS"] = True  # the exports are downloads
         webview.start(
             gui="edgechromium", private_mode=False, storage_path=str(project.dir / "window")
