@@ -280,7 +280,11 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
   in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
   setup file, which leaves the data folder alone on uninstall.
-- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), opens
-  it again offline to check that the data and the downloaded model are reused, times each start,
-  cancels and repeats a log-off under a running job, and uninstalls it. `.github/workflows/windows.yml` runs all of this, fails
-  when the setup file is over 80 MB, and drafts a release on a `v*` tag.
+- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), splits
+  the speakers of a clip with two voices, opens it again offline to check that the data and the
+  downloaded model are reused, checks the window on three screen sizes, times each start, cancels and
+  repeats a log-off under a running job, and uninstalls it. With `typhoon`, it only downloads and
+  converts that model.
+- `.github/workflows/windows.yml` runs all of this, fails when the setup file is over 80 MB, and
+  drafts a release on a `v*` tag. The Typhoon test downloads 6.2 GB, so a pull request runs it only
+  with the label `test-conversion`.

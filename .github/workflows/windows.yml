@@ -57,7 +57,8 @@ jobs:
             "::error::The setup file is over 80 MB. Exclude what the app does not use in packaging/transcribey.spec."
             exit 1
           }
-      - name: Install WebView2 if it is missing
+      - &webview2
+        name: Install WebView2 if it is missing
         run: |
           $key = "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           $paths = "HKLM:\SOFTWARE\WOW6432Node\$key", "HKCU:\SOFTWARE\$key"
@@ -80,9 +81,30 @@ jobs:
           path: dist/Transcribey-${{ steps.version.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
+  # downloads several GB, so a pull request runs it only with the label
+  convert:
+    if: >-
+      github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+      || contains(github.event.pull_request.labels.*.name, 'test-conversion')
+    needs: installer
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - *webview2
+      - name: Test the download and conversion of a model
+        timeout-minutes: 50
+        run: python packaging/smoke_test.py (Get-Item Transcribey-*-setup.exe).FullName typhoon
+
   release:
     if: github.ref_type == 'tag'
-    needs: installer
+    needs: [installer, convert]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

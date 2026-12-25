@@ -1,5 +1,6 @@
 """Install the setup file, test the installed app, and uninstall it. Windows only; run it on a
-computer without Transcribey: python packaging/smoke_test.py SETUP.exe
+computer without Transcribey: python packaging/smoke_test.py SETUP.exe [typhoon]
+With typhoon, only the download and conversion of that model are tested.
 If the test is killed on an elevated computer, delete the value Transcribey.exe under the HKLM key
 SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments, because it opens a
 debugging port."""
@@ -8,6 +9,7 @@ import base64
 import ctypes
 import json
 import os
+import shutil
 import socket
 import statistics
 import struct
@@ -36,6 +38,14 @@ SPEECH = (
     "The quick brown fox jumps over the lazy dog. "
     "Today we are testing the transcription of spoken English."
 )
+# each voice keeps saying a word that the other never says
+TALK = [
+    ("David", "The elephant walked slowly along the river, looking for fresh green leaves."),
+    ("Zira", "My umbrella is bright yellow, and I take it with me when the sky turns grey."),
+    ("David", "Later that afternoon, the elephant found a quiet place to rest under the trees."),
+    ("Zira", "If the rain stops before dinner, I will leave the umbrella near the front door."),
+]
+SCALES = (100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
 WM_CLOSE, WM_COMMAND, IDYES, IDNO = 0x10, 0x111, 6, 7
 WM_SYSCOMMAND, SC_CLOSE = 0x112, 0xF060
 WM_QUERYENDSESSION, WM_ENDSESSION, SMTO_ABORTIFHUNG = 0x11, 0x16, 0x2
@@ -133,10 +143,10 @@ def upload(path):
     return next(r["id"] for r in api("/api/state")["recordings"] if r["id"] not in before)
 
 
-def transcribe(rid):
+def transcribe(rid, model="small"):
     reply = api(
         "/api/transcribe",
-        {"model": "small", "language": "en", "device": "cpu", "prompt": "", "recordings": [rid]},
+        {"model": model, "language": "en", "device": "cpu", "prompt": "", "recordings": [rid]},
     )
     if not reply.get("ok"):
         fail(f"transcription did not start: {reply}")
@@ -286,10 +296,32 @@ def screenshot(path):
         print(f"no screenshot: {shot.stderr[-500:]}", flush=True)
 
 
-def installed_model():
-    item = api("/api/installs")["items"]["small"]
+def say(path, turns):
+    """A WAV file of (part of a voice's name, or "" for the default voice; text) turns."""
+    script = (
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$names = $s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }; "
+        "'voices: ' + ($names -join ', '); "
+        "$s.SetOutputToWaveFile($env:WAV); "
+        "foreach ($turn in ($env:TURNS | ConvertFrom-Json)) { "
+        "if ($turn[0]) { $s.SelectVoice(@($names -like ('*' + $turn[0] + '*'))[0]) }; "
+        "$s.Speak($turn[1]) }; $s.Dispose()"
+    )
+    made = run(
+        ["powershell", "-NoProfile", "-Command", script],
+        60,
+        env={**os.environ, "WAV": str(path), "TURNS": json.dumps(turns)},
+    )
+    if made.returncode or not path.is_file():
+        fail(f"no speech file: {made.stderr}")
+    return made.stdout.strip()
+
+
+def installed(name):
+    item = api("/api/installs")["items"][name]
     if item["phase"] in ("error", "cancelled"):
-        fail(f"model download: {item}")
+        fail(f"download of {name}: {item}")
     return item["phase"] == "done"
 
 
@@ -302,7 +334,110 @@ def finished():
     return True
 
 
-def test(setup, tmp, shot):
+def split_speakers(tmp):
+    clip = tmp / "talk.wav"
+    print(say(clip, TALK), flush=True)
+    with wave.open(str(clip)) as w:
+        length = w.getnframes() / w.getframerate()
+    if length < 20:
+        fail(f"the two-voice clip is only {length:.1f} s long")
+    api("/api/install", {"name": "diarizer"})
+    wait("installed speaker splitting", 600, lambda: installed("diarizer"))
+    rid = upload(clip)
+    reply = api("/api/recording", {"id": rid, "split": True})
+    if not reply.get("ok"):
+        fail(f"speaker splitting was not switched on: {reply}")
+    transcribe(rid)
+    wait("finished transcription", 600, finished)
+    lines = [line for line in api("/api/state")["lines"] if line["rec"] == rid]
+    for line in lines:
+        print(f"{line['spk']}: {line['text']}", flush=True)
+    first, second = (
+        {line["spk"] for line in lines if word in line["text"].lower()}
+        for word in ("elephant", "umbrella")
+    )
+    if not first or not second or first & second:
+        fail(f"the two voices are not told apart: {first} and {second}")
+
+
+def screen_source():
+    """The adapter and source of the first screen, as DisplayConfig names them, or None."""
+    user32 = ctypes.windll.user32
+    paths, modes = wintypes.UINT(), wintypes.UINT()
+    only_active = 2
+    user32.GetDisplayConfigBufferSizes(only_active, ctypes.byref(paths), ctypes.byref(modes))
+    path = ctypes.create_string_buffer(72 * paths.value)
+    mode = ctypes.create_string_buffer(64 * modes.value)
+    failed = user32.QueryDisplayConfig(
+        only_active, ctypes.byref(paths), path, ctypes.byref(modes), mode, None
+    )
+    return None if failed or not paths.value else path.raw[:12]
+
+
+def scaling(percent=None):
+    """The screen's scaling in percent, after setting it to `percent` if given; None when that
+    cannot be told or set."""
+    user32, source = ctypes.windll.user32, screen_source()
+    if not source:
+        return None
+    # undocumented requests of the Settings app: -3 reads the scaling and -4 sets it, both in
+    # steps from the recommended one
+    got = ctypes.create_string_buffer(struct.pack("<iI", -3, 32) + source, 32)
+    if user32.DisplayConfigGetDeviceInfo(got):
+        return None
+    lowest, current, highest = struct.unpack_from("<3i", got, 20)
+    if percent is None:
+        return SCALES[current - lowest]
+    wanted = SCALES.index(percent) + lowest
+    if not lowest <= wanted <= highest:
+        return None
+    request = struct.pack("<iI", -4, 24) + source + struct.pack("<i", wanted)
+    if user32.DisplayConfigSetDeviceInfo(ctypes.create_string_buffer(request, 24)):
+        return None
+    return scaling()
+
+
+def set_screen(width, height, percent):
+    """Whether the screen now has this size and scaling."""
+    user32 = ctypes.windll.user32
+    mode = ctypes.create_string_buffer(220)  # DEVMODEW
+    struct.pack_into("<H", mode, 68, 220)  # dmSize
+    done = user32.EnumDisplaySettingsW(None, -1, mode)
+    struct.pack_into("<I", mode, 72, 0x80000 | 0x100000)  # dmFields: width and height
+    struct.pack_into("<2I", mode, 172, width, height)
+    done = done and not user32.ChangeDisplaySettingsW(mode, 0) and scaling(percent) == percent
+    if done:
+        time.sleep(3)  # the desktop and its taskbar settle after a change
+    else:
+        print(f"NOT TESTED: this screen cannot do {width}x{height} at {percent}%", flush=True)
+    return done
+
+
+def restore_screen(percent):
+    if percent:
+        scaling(percent)
+    ctypes.windll.user32.ChangeDisplaySettingsW(None, 0)
+    time.sleep(3)
+
+
+def check_window(case):
+    """The window is inside the screen's working area, and centered in it."""
+    user32, hwnd = ctypes.windll.user32, wintypes.HWND(app_windows()[0])
+    window, area = wintypes.RECT(), wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(window))
+    user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # SPI_GETWORKAREA
+    shown, space = ((r.left, r.top, r.right, r.bottom) for r in (window, area))
+    print(
+        f"window {case}: {shown} in work area {space}, {user32.GetDpiForWindow(hwnd)} DPI",
+        flush=True,
+    )
+    left, top = window.left - area.left, window.top - area.top
+    right, bottom = area.right - window.right, area.bottom - window.bottom
+    if min(left, top, right, bottom) < 0 or abs(left - right) > 1 or abs(top - bottom) > 1:
+        fail(f"the window {case} does not fit the work area, or is not centered in it")
+
+
+def install(setup, tmp):
     step("install")
     log = tmp / "setup.log"
     result = run([str(setup), *SILENT, "/SP-", f"/LOG={log}"], 600)
@@ -333,6 +468,69 @@ def test(setup, tmp, shot):
     if not any("Administrative install mode: No" in s for s in mode):
         fail("setup did not install for the current user only")
 
+
+def uninstall():
+    step("uninstall")
+    project = DATA / "project.json"
+    audio = {path: path.read_bytes() for path in (DATA / "audio").iterdir()}
+    if not audio or not all(audio.values()):
+        fail(f"no uploaded audio to keep: {list(audio)}")
+    run([str(PROGRAM / "unins000.exe"), *SILENT], 300)
+    wait("removal of the program folder", 120, lambda: not PROGRAM.exists())
+    wait("removal of the shortcut", 30, lambda: not SHORTCUT.exists())
+    if not project.is_file():
+        fail(f"{project} is gone")
+    for path, content in audio.items():
+        if not path.is_file() or path.read_bytes() != content:
+            fail(f"{path} is gone or changed")
+
+
+def test_conversion(setup, tmp):
+    """The model that the app converts itself: several GB to download, and as much memory."""
+    install(setup, tmp)
+    step("start")
+    app, _ = start()
+    speech = tmp / "speech.wav"
+    say(speech, [("", SPEECH)])
+    rid = upload(speech)
+
+    step("download and convert Typhoon")
+    free = [shutil.disk_usage(DATA).free]
+    began, converting = time.monotonic(), []
+
+    def converted():
+        free.append(shutil.disk_usage(DATA).free)
+        done = installed("typhoon")
+        if not converting and api("/api/installs")["items"]["typhoon"]["phase"] == "converting":
+            converting.append(time.monotonic())
+        return done
+
+    api("/api/install", {"name": "typhoon"})
+    wait("converted model", 1800, converted, pause=2)
+    ended_at = time.monotonic()
+    if not converting:
+        fail("the model was never converting")
+    print(
+        f"download and check {converting[0] - began:.0f} s, "
+        f"conversion {ended_at - converting[0]:.0f} s; free disk before {free[0] / 1e9:.1f} GB, "
+        f"lowest seen {min(free) / 1e9:.1f} GB, after {free[-1] / 1e9:.1f} GB",
+        flush=True,
+    )
+    model = next(m for m in api("/api/state")["env"]["models"] if m["name"] == "typhoon")
+    if model["state"] != "installed":
+        fail(f"the model is not installed: {model}")
+
+    step("transcribe with Typhoon")
+    began = time.monotonic()
+    transcribe(rid, "typhoon")
+    wait("finished transcription", 900, finished, pause=2)
+    print(f"transcription {time.monotonic() - began:.0f} s", flush=True)
+    close(app)
+    uninstall()
+
+
+def test(setup, tmp, shot, percent):
+    install(setup, tmp)
     step("first start: the window shows the page")
     app, first = start()
     state = api("/api/state")
@@ -344,6 +542,7 @@ def test(setup, tmp, shot):
     ctypes.windll.user32.SetForegroundWindow(wintypes.HWND(app_windows()[0]))
     time.sleep(1)  # the screen is painted a moment after the page is drawn
     screenshot(shot)
+    check_window("on the default screen")
 
     step("second copy")
     run([str(EXE)], 60)
@@ -352,26 +551,18 @@ def test(setup, tmp, shot):
 
     step("transcribe")
     speech = tmp / "speech.wav"
-    script = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        "$s.SetOutputToWaveFile($env:WAV); $s.Speak($env:TEXT); $s.Dispose()"
-    )
-    made = run(
-        ["powershell", "-NoProfile", "-Command", script],
-        60,
-        env={**os.environ, "WAV": str(speech), "TEXT": SPEECH},
-    )
-    if made.returncode or not speech.is_file():
-        fail(f"no speech file: {made.stderr}")
+    say(speech, [("", SPEECH)])
     rid = upload(speech)
     api("/api/install", {"name": "small"})
-    wait("downloaded model", 600, installed_model)
+    wait("downloaded model", 600, lambda: installed("small"))
     transcribe(rid)
     wait("finished transcription", 600, finished)
     text = api("/export.txt").lower()
     if not all(word in text for word in ("fox", "dog", "english")):
         fail(f"unexpected transcript: {text!r}")
+
+    step("split speakers")
+    split_speakers(tmp)
 
     step("convert")
     source, converted = tmp / "tiny", tmp / "converted"
@@ -410,8 +601,11 @@ def test(setup, tmp, shot):
 
     step("open again, offline")
     nowhere = "http://127.0.0.1:9"  # nothing listens here, so every download of the app fails
+    fits = set_screen(1366, 768, 100)
     app, seconds = start({"HTTP_PROXY": nowhere, "HTTPS_PROXY": nowhere})
     times = [seconds]
+    if fits:
+        check_window("at 1366x768, 100%")
     state = api("/api/state")
     found = {r["id"] for r in state["recordings"]}
     if found != kept:
@@ -427,9 +621,13 @@ def test(setup, tmp, shot):
     close(app)
 
     step("start and close again")
+    fits = set_screen(1920, 1080, 150)
     app, seconds = start()
     times.append(seconds)
+    if fits:
+        check_window("at 1920x1080, 150%")
     close(app)
+    restore_screen(percent)
 
     step("log off while a transcription runs")
     app, seconds = start()
@@ -450,25 +648,26 @@ def test(setup, tmp, shot):
         flush=True,
     )
 
-    step("uninstall")
-    project = DATA / "project.json"
-    run([str(PROGRAM / "unins000.exe"), *SILENT], 300)
-    wait("removal of the program folder", 120, lambda: not PROGRAM.exists())
-    if not project.is_file():
-        fail(f"{project} is gone")
+    uninstall()
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["typhoon"]):
         sys.exit(__doc__)
+    # physical pixels, on every screen
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     if PROGRAM.exists() or DATA.exists() or pids():
         fail(f"Transcribey is already on this computer ({PROGRAM}, {DATA})")
     setup = Path(sys.argv[1]).resolve()
     shot = setup.parent / "window.png"
+    percent = scaling()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         try:
             allow_debugging(True)
-            test(setup, Path(tmp), shot)
+            if sys.argv[2:]:
+                test_conversion(setup, Path(tmp))
+            else:
+                test(setup, Path(tmp), shot, percent)
         except BaseException:
             print(f"windows: {windows()}; processes: {pids()}", flush=True)
             if not shot.exists():
@@ -477,6 +676,7 @@ def main():
             raise
         finally:
             allow_debugging(False)
+            restore_screen(percent)
     print("All steps passed.")
 
 
