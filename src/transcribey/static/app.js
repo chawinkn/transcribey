@@ -421,7 +421,6 @@
       showProgress(row, m.name);
     }
   }
-  // Step 1: the speaker splitting download under each split Recording
   async function removeDiarizer() {
     const question = `Delete speaker splitting? This frees ${bytes(S.env.diarizer.disk)}. Recordings set to Several people: split automatically need the download again before the next run.`;
     if (!(await ask(question, { ok: "Delete" }))) return;
@@ -446,6 +445,7 @@
       title: "Delete speaker splitting",
       onclick: removeDiarizer,
     });
+  // Step 1: the speaker splitting download under each split Recording
   function renderSplits() {
     const d = S.env.diarizer;
     for (const host of document.querySelectorAll("[data-split]")) {
@@ -633,7 +633,8 @@
         if (!ACTIVE.includes(installs[name]?.phase)) continue;
         const title = titleOf(name).replace(/^s/, "S");
         const verb = name === "nvidia" ? "are" : "is";
-        if (item.phase === "unpacking") said.push(`Unpacking the files for ${titleOf(name)}.`);
+        const unpacked = name === "nvidia" ? "the NVIDIA files" : `the files for ${titleOf(name)}`;
+        if (item.phase === "unpacking") said.push(`Unpacking ${unpacked}.`);
         if (item.phase === "done") said.push(`${title} ${verb} installed.`);
         const was = name === "nvidia" ? "were" : "was";
         if (item.phase === "error") said.push(`${title} ${was} not installed. ${item.error}`);

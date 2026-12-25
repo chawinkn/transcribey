@@ -62,6 +62,8 @@ jobs:
         run: pip install --force-reinstall --no-deps (Get-Item build/media/dist/*.whl).FullName
       - name: Compare decoding and pause detection
         run: python packaging/check_media.py check build/samples
+      - name: Test the downloads and deletes
+        run: python -m unittest discover -v -s tests -p test_installs.py
       - run: pyinstaller packaging/transcribey.spec
       - name: Check that the app holds the audio-only PyAV
         run: python packaging/check_media.py packaged dist/Transcribey

@@ -120,7 +120,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   complete. It refuses to replace a folder that is neither empty nor an earlier install.
 - Each archive is decompressed once, in a thread that reads the file while it downloads. The model's
   size and checksum are still checked before anything is installed. If a download starts again from
-  the beginning, or the unpacking fails, it runs again on the downloaded file.
+  the beginning, or the unpacking fails, it runs again on the downloaded file. A file in an archive over
+  `MEMBER_LIMIT` is refused.
 - `install(data_dir, system, on_progress, cancelled, prefix, on_unpack)` serves both the command
   and `Installs`.
 - `removable(data_dir)` is true for an install in the data folder itself, not linked from

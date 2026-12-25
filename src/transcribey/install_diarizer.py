@@ -30,6 +30,8 @@ MODEL_URL = (
 )
 MODEL_SHA256 = "89b103771df3407cd8f717dddc05c28b798c1942c7f103c5f6412b077e129d5c"
 MODEL_SIZE = 137_663_605
+# a larger file in an archive is refused: the model, the largest real one, has 398 MB
+MEMBER_LIMIT = 800_000_000
 
 
 def _get(url, dest, on_progress, cancelled, **expected):
@@ -63,6 +65,8 @@ def _copy(tar, member, dest):
         member = tar.getmember(posixpath.normpath(target))
     if not member.isreg():
         raise OSError(f"unexpected entry in the archive: {member.name}")
+    if member.size > MEMBER_LIMIT:
+        raise OSError(f"the archive holds a file that is too large: {member.name}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tar.extractfile(member) as src, open(dest, "wb") as out:
         shutil.copyfileobj(src, out, 1 << 20)
@@ -157,7 +161,8 @@ def _finish(jobs, on_unpack, cancelled):
         alive = [job.alive(0.1) for job in jobs]
         _check(cancelled)
         for i, job in enumerate(jobs):
-            if not alive[i] and job.error:
+            # a job can end well before its download starts again
+            if not alive[i] and (job.error or job.source.broken):
                 if i in retried:
                     raise job.error
                 # it read a download that started again, or failed for good: the whole file says

@@ -270,17 +270,39 @@ class InstallTest(unittest.TestCase):
 
     def test_a_download_that_starts_again_is_unpacked_from_the_new_bytes(self):
         self.windows_tool()
+        other_tool = archive(
+            self.root / "other-tool",
+            {f"p/bin/{diarize.TOOL}.exe": b"other", "p/bin/x.dll": b"other"},
+        )
+        other_model = archive(
+            self.root / "other-model", {"m/nemotron-3-diarization.onnx": b"never hashed"}
+        )
 
         def download(url, dest, on_restart, **_):
-            data = (self.tool if "nightly" in url else self.model).read_bytes()
-            Path(dest).write_bytes(b"BZh9 not what comes later")
-            time.sleep(0.1)  # the unpacking reads this
+            tool = "nightly" in url
+            Path(dest).write_bytes((other_tool if tool else other_model).read_bytes())
+            made = "new/bin/x.dll" if tool else "model/model.onnx"
+            end = time.time() + 5
+            while not list(self.data.glob(f"*/{made}")) and time.time() < end:
+                time.sleep(0.01)
+            time.sleep(0.2)  # the unpacking of the first answer ends without an error
             on_restart()
-            Path(dest).write_bytes(data)
+            Path(dest).write_bytes((self.tool if tool else self.model).read_bytes())
 
         final = self.install_in_windows(download)
         self.assertEqual((final / "model.onnx").read_bytes(), b"model")
         self.assertEqual((final / "bin" / f"{diarize.TOOL}.exe").read_bytes(), b"tool")
+
+    def test_a_member_over_the_size_limit_is_refused(self):
+        self.windows_tool()
+
+        def download(url, dest, **_):
+            Path(dest).write_bytes((self.tool if "nightly" in url else self.model).read_bytes())
+
+        limit = mock.patch.object(install_diarizer, "MEMBER_LIMIT", 4, create=True)
+        with limit, self.assertRaisesRegex(OSError, "too large"):
+            self.install_in_windows(download)
+        self.assertEqual(list(self.data.iterdir()), [])
 
     def refused(self):
         downloaded = []

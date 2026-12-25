@@ -59,7 +59,11 @@ def removable(data_dir):
 
 
 def disk_size(data_dir):
-    return sum(p.stat().st_size for p in diarizer_dir(data_dir).rglob("*") if p.is_file())
+    """The bytes of the install, without the audio copy of a run."""
+    files = diarizer_dir(data_dir).rglob("*")
+    return sum(
+        p.stat().st_size for p in files if p.is_file() and not p.name.startswith(SPLIT_PREFIX)
+    )
 
 
 def parse_turns(output):

@@ -1,5 +1,6 @@
 """Downloads started from the page: one at a time, the rest wait in line."""
 
+import os
 import queue
 import shutil
 import sys
@@ -20,12 +21,15 @@ ACTIVE = ("waiting", "downloading", "checking", "unpacking", "converting")
 
 
 def _discard(path):
-    """Delete a folder or file; a link is removed, never followed."""
+    """Delete a folder or file; a link or junction is removed, never followed."""
     try:
         if path.is_symlink() or path.is_file():
             path.unlink()
         else:
-            shutil.rmtree(path, ignore_errors=True)
+            try:
+                os.rmdir(path)  # a Windows junction, which rmtree leaves in place
+            except OSError:
+                shutil.rmtree(path, ignore_errors=True)
     except OSError:
         pass
 

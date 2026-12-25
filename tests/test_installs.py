@@ -453,6 +453,20 @@ class RemoveTest(Base):
         starting.join(10)
         self.assertIn("is not downloaded", got[0]["error"])
 
+    @unittest.skipUnless(os.name == "nt", "needs a Windows junction")
+    def test_a_junction_is_deleted_twice_and_never_followed(self):
+        import _winapi
+
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "model.bin").write_bytes(b"keep")
+        (self.data / "models").mkdir()
+        for _ in range(2):
+            _winapi.CreateJunction(str(outside), str(self.folder()))
+            self.assertIsNone(self.installs.remove("small"))
+            self.assertEqual(self.entries(), [])
+            self.assertEqual((outside / "model.bin").read_bytes(), b"keep")
+
     @unittest.skipUnless(os.name == "posix", "needs a symlink")
     def test_a_link_is_deleted_and_not_followed(self):
         outside = self.root / "outside"
@@ -625,6 +639,13 @@ class DiarizerTest(Base):
         self.assertEqual(self.installs.remove("diarizer"), "Speaker splitting cannot be deleted")
         self.install()
         self.assertEqual(diarize.diarizer_state(self.data), "installed")
+
+    def test_its_size_leaves_out_the_audio_of_a_run(self):
+        self.install()
+        size = diarize.disk_size(self.data)
+        audio = diarize.diarizer_dir(self.data) / f"{project.SPLIT_PREFIX}x.wav"
+        audio.write_bytes(b"a" * 1000)
+        self.assertEqual(diarize.disk_size(self.data), size)
 
     def test_it_stays_while_a_run_splits_speakers(self):
         self.install()
