@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import wave
@@ -235,7 +236,7 @@ def click(selector):
         f"(() => {{ const e = document.querySelector({json.dumps(selector)}); "
         'e.scrollIntoView({block: "center", behavior: "instant"}); '
         "const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; "
-        "return document.elementFromPoint(x, y) === e ? [x, y] : null; })()"
+        "return e.contains(document.elementFromPoint(x, y)) ? [x, y] : null; })()"
     )
     if not point:
         fail(f"{selector} cannot be clicked: something covers it")
@@ -785,6 +786,86 @@ def start_over(speech):
     close(app)
 
 
+def refusal(path, body):
+    """What the app says to a request that it refuses."""
+    try:
+        reply = api(path, body)
+    except urllib.error.HTTPError as e:
+        reply = json.loads(e.read())
+    return reply.get("error") or fail(f"{path} was not refused: {reply}")
+
+
+def delete_with_the_page(button, words):
+    """Click a delete button, check the question, and confirm it."""
+    wait(f"delete button {button}", 30, lambda: page(f"!!document.querySelector({button!r})"))
+    click(button)
+    question = (
+        'document.querySelector("#dlg").open && document.querySelector("#dlgMsg").textContent'
+    )
+    asked = wait("question before the delete", 30, lambda: page(question))
+    print(asked, flush=True)
+    if words not in asked:
+        fail(f"the question does not say {words!r}")
+    click("#dlgOk")
+
+
+def delete_downloads():
+    """Speaker splitting, and the model in use after a transcription with it."""
+    app, _ = start()
+    rid = api("/api/state")["recordings"][0]["id"]
+    transcribe(rid)  # the model is now loaded, and idle afterwards
+    wait("finished transcription", 600, finished)
+    api("/api/recording", {"id": rid, "split": True})
+    reload_page()
+    splitting = DATA / "diarizer"
+    with open(next((splitting / "bin").glob("*.exe")), "rb"):  # Windows then keeps the folder
+        said = refusal("/api/install/remove", {"name": "diarizer"})
+    print(said, flush=True)
+    if "Close Transcribey" not in said or api("/api/state")["env"]["diarizer"]["state"] != (
+        "installed"
+    ):
+        fail(f"an open program file: {said!r}, {api('/api/state')['env']['diarizer']}")
+
+    delete_with_the_page("[data-split] .trash", "need the download again")
+    offer = 'document.querySelector("[data-split] button")?.textContent'
+    wait(
+        "offer to download speaker splitting",
+        60,
+        lambda: (page(offer) or "").startswith("Download speaker splitting"),
+    )
+    left = [p.name for p in (splitting, *DATA.glob(".part-*")) if p.exists()]
+    if left:
+        fail(f"speaker splitting was not deleted: {left}")
+    api("/api/recording", {"id": rid, "split": False})
+    reload_page()
+
+    model = DATA / "models" / "small"
+    delete_with_the_page('.mrow[data-name="small"] .trash', "No speech model is left")
+    none = (
+        'document.querySelector("#goNeed").textContent === "Download a speech model first." '
+        '&& document.querySelector("#go").disabled && !document.querySelector(".mrow.on")'
+    )
+    wait("page without a model", 60, lambda: page(none))
+    left = [p.name for p in (model, *(DATA / "models").glob(".part-*")) if p.exists()]
+    states = {m["name"]: m["state"] for m in api("/api/state")["env"]["models"]}
+    if left or set(states.values()) != {"missing"}:
+        fail(f"the model in use was not deleted: {left}, {states}")
+    said = refusal("/api/transcribe", {"recordings": [rid], "model": "small"})
+    if "Whisper Small is not downloaded" not in said:
+        fail(f"transcribing without a model: {said!r}")
+    close(app)
+
+    app, _ = start()
+    wait("page without a model after a restart", 60, lambda: page(none))
+    api("/api/install", {"name": "small"})
+    wait("downloaded model again", 600, lambda: installed("small"))
+    transcribe(rid)
+    wait("finished transcription", 600, finished)
+    api("/api/install", {"name": "diarizer"})
+    wait("installed speaker splitting again", 600, lambda: installed("diarizer"))
+    close(app)
+
+
 def data_files():
     """(size, modification time) of each file in the data folder, but the browser's cache."""
     found = {}
@@ -1000,6 +1081,9 @@ def test(setup, tmp, shot, percent):
 
     step("start over with everything in place")
     start_over(speech)
+
+    step("delete speaker splitting and the model in use")
+    delete_downloads()
 
     uninstall()
 
