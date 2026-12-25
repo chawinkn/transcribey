@@ -1169,7 +1169,8 @@ button.pearl {
   border-width: 0 0 2.5px 2.5px;
   rotate: -45deg;
 }
-#nvidia {
+#nvidia,
+#splitting {
   margin-top: 6px;
   display: flex;
   flex-wrap: wrap;
@@ -1183,7 +1184,8 @@ button.pearl {
   inline-size: 200px;
 }
 .mrow button.trash,
-#nvidia button.trash {
+#nvidia button.trash,
+#splitting button.trash {
   display: grid;
   place-items: center;
   width: 36px;
@@ -1195,7 +1197,9 @@ button.pearl {
 .mrow button.trash:hover:not(:disabled),
 .mrow button.trash:focus-visible,
 #nvidia button.trash:hover:not(:disabled),
-#nvidia button.trash:focus-visible {
+#nvidia button.trash:focus-visible,
+#splitting button.trash:hover:not(:disabled),
+#splitting button.trash:focus-visible {
   color: var(--bad);
   background: var(--badbg);
 }
@@ -1413,9 +1417,15 @@ dialog .row {
   .newtag {
     animation: none;
   }
+  /* a fade instead of the sweep: nothing moves, and the bar still does not look stuck */
   progress:not([value]) {
-    animation: none;
-    background-image: none;
+    background-size: 100% 100%;
+    animation: fade 1.6s ease-in-out infinite alternate;
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0.3;
   }
 }
 .playbar {

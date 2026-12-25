@@ -23,7 +23,7 @@
   const svg = (size, path) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
   const STORE = "transcribey.model",
-    ACTIVE = ["waiting", "downloading", "checking", "converting"],
+    ACTIVE = ["waiting", "downloading", "checking", "unpacking", "converting"],
     TRASH = svg(18, "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"),
     DOWN = svg(16, "M12 4v11M7 11l5 5 5-5M5 20h14"),
     UNVERIFIED =
@@ -194,9 +194,10 @@
   // Step 2: speech models and downloads
   const models = () => S.env.models || [];
   const customModel = () => $("#custom").value.trim();
-  function chosen() {
+  // without: what it would be once that model is gone
+  function chosen(without) {
     const have = models()
-        .filter((m) => m.state === "installed")
+        .filter((m) => m.state === "installed" && m.name !== without)
         .map((m) => m.name),
       device = S.env.cuda > 0 && !S.env.nvidia?.small_card ? "gpu" : "cpu",
       fallback = models().find((m) => m.default === device)?.name;
@@ -270,12 +271,16 @@
     const bar = host.querySelector("progress");
     if (!bar) return;
     const { phase, got, total } = installs[name] || {},
-      step = { checking: "Checking", converting: "Converting" }[phase],
-      pct = !step && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
+      step = { checking: "Checking", unpacking: "Unpacking", converting: "Converting" }[phase],
+      known = (!step || phase === "unpacking") && total > 0,
+      pct = known ? Math.min(100, Math.floor((got / total) * 100)) : null;
     if (pct === null) bar.removeAttribute("value");
     else bar.value = pct;
     bar.setAttribute("aria-label", `${step || "Downloading"} ${titleOf(name)}`);
-    host.querySelector(".pct").textContent = step || (pct === null ? "Starting" : `${pct}%`);
+    host.querySelector(".pct").textContent =
+      phase === "unpacking"
+        ? `Unpacking the files, ${pct ?? 0}%`
+        : step || (pct === null ? "Starting" : `${pct}%`);
   }
   const focusPart = (host, part) =>
     (
@@ -345,15 +350,29 @@
     }
     return notes;
   }
+  // what the delete of the model in use leads to, or ""
+  function afterDelete(m) {
+    if (customModel() || m.name !== chosen()) return "";
+    if (m.cached)
+      return "Another copy stays in the Hugging Face cache on this computer, and the app keeps using it.";
+    const next = modelTitle(chosen(m.name));
+    return next
+      ? `The app then uses ${next}.`
+      : "No speech model is left, so you must download one before the next transcription.";
+  }
   async function removeModel(m, row) {
-    const question = `Delete ${m.title}? This frees ${bytes(m.size)}. You can download it again.`;
+    const after = afterDelete(m),
+      question = `Delete ${m.title}? This frees ${bytes(m.size)}. ${after ? `${after} ` : ""}You can download it again.`;
     if (await ask(question, { ok: "Delete" })) {
+      let deleted = true;
       try {
         await api("/api/install/remove", { name: m.name });
       } catch (e) {
+        deleted = false;
         await tell(e.message);
       }
       await syncInstalls();
+      if (deleted) $("#instLive").textContent = `${m.title} is deleted. ${after}`.trim();
     }
     // the delete button may be gone by now
     if (!row.contains(document.activeElement)) focusPart(row, "act");
@@ -391,7 +410,7 @@
       const row = document.querySelector(`.mrow[data-name="${CSS.escape(m.name)}"]`),
         have = m.name === use ? "on" : "have",
         kind = m.state === "installed" ? have : stage(m.name),
-        del = m.removable && kind !== "on" && kind !== "waiting" && kind !== "busy",
+        del = m.removable && kind !== "waiting" && kind !== "busy",
         error = kind === "error" ? installs[m.name].error : "";
       repaint(row, JSON.stringify([kind, del, error, m.state]), () => {
         row.classList.toggle("on", kind === "on");
@@ -402,6 +421,30 @@
       showProgress(row, m.name);
     }
   }
+  async function removeDiarizer() {
+    const question = `Delete speaker splitting? This frees ${bytes(S.env.diarizer.disk)}. Recordings set to Several people: split automatically need the download again before the next run.`;
+    if (!(await ask(question, { ok: "Delete" }))) return;
+    let deleted = true;
+    try {
+      await api("/api/install/remove", { name: "diarizer" });
+    } catch (e) {
+      deleted = false;
+      await tell(e.message);
+    }
+    await syncInstalls();
+    if (!deleted) return;
+    // the whole line is gone, so the control before it takes the focus
+    if ([document.body, null].includes(document.activeElement)) $("#device").focus();
+    $("#instLive").textContent = "Speaker splitting is deleted.";
+  }
+  const trashDiarizer = () =>
+    iconButton(TRASH, {
+      class: "trash",
+      "data-part": "del",
+      "aria-label": "Delete speaker splitting",
+      title: "Delete speaker splitting",
+      onclick: removeDiarizer,
+    });
   // Step 1: the speaker splitting download under each split Recording
   function renderSplits() {
     const d = S.env.diarizer;
@@ -492,8 +535,20 @@
     );
     showProgress(host, "nvidia");
   }
+  // Step 2: the one place that deletes speaker splitting
+  function renderSplitting() {
+    const disk = S.env.diarizer?.disk;
+    repaint($("#splitting"), String(disk ?? ""), () =>
+      $("#splitting").replaceChildren(
+        ...(disk
+          ? [el("span", {}, `Speaker splitting is installed (${bytes(disk)}).`), trashDiarizer()]
+          : []),
+      ),
+    );
+  }
   function renderInstalls() {
     renderNvidia();
+    renderSplitting();
     renderModels();
     renderSplits();
     updateModelHint();
@@ -578,6 +633,8 @@
         if (!ACTIVE.includes(installs[name]?.phase)) continue;
         const title = titleOf(name).replace(/^s/, "S");
         const verb = name === "nvidia" ? "are" : "is";
+        const unpacked = name === "nvidia" ? "the NVIDIA files" : `the files for ${titleOf(name)}`;
+        if (item.phase === "unpacking") said.push(`Unpacking ${unpacked}.`);
         if (item.phase === "done") said.push(`${title} ${verb} installed.`);
         const was = name === "nvidia" ? "were" : "was";
         if (item.phase === "error") said.push(`${title} ${was} not installed. ${item.error}`);

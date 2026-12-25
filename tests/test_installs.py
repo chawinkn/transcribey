@@ -324,6 +324,33 @@ class RemoveTest(Base):
             self.assertIsNone(self.installs.remove("small"))
             self.assertEqual(self.entries(), [])
 
+    def test_an_idle_model_is_deleted_and_can_be_downloaded_and_run_again(self):
+        self.write()
+        self.run_job("small")
+        self.assertIsNone(self.installs.remove("small"))
+        self.assertIsNone(self.job._engine)
+        self.assertIn("is not downloaded", self.run_job("small")["error"])
+        self.assertIsNone(self.installs.add("small"))
+        self.wait()
+        self.assertEqual(self.run_job("small"), {"ok": True})
+
+    def test_the_last_model_leaves_none_after_a_restart(self):
+        self.write()
+        self.assertIsNone(self.installs.remove("small"))
+        catalog = models.model_catalog(Project(self.data).dir)
+        self.assertEqual({m["state"] for m in catalog}, {"missing"})
+        self.assertFalse(any(m["removable"] for m in catalog))
+
+    def test_a_model_is_deleted_while_another_downloads(self):
+        self.write("medium")
+        self.gate.clear()
+        self.installs.add("small")
+        self.wait(phases=("downloading",))
+        self.assertIsNone(self.installs.remove("medium"))
+        self.gate.set()
+        self.assertEqual(self.wait()["phase"], "done")
+        self.assertEqual(self.entries(), ["small"])
+
     def test_a_cached_model_is_installed_and_cannot_be_deleted(self):
         self.cached.add("someone/model")
         entry = next(m for m in models.model_catalog(self.data) if m["name"] == "small")
@@ -425,6 +452,20 @@ class RemoveTest(Base):
         self.assertTrue(self.job.unless_using(self.folder("openthai"), change))
         starting.join(10)
         self.assertIn("is not downloaded", got[0]["error"])
+
+    @unittest.skipUnless(os.name == "nt", "needs a Windows junction")
+    def test_a_junction_is_deleted_twice_and_never_followed(self):
+        import _winapi
+
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "model.bin").write_bytes(b"keep")
+        (self.data / "models").mkdir()
+        for _ in range(2):
+            _winapi.CreateJunction(str(outside), str(self.folder()))
+            self.assertIsNone(self.installs.remove("small"))
+            self.assertEqual(self.entries(), [])
+            self.assertEqual((outside / "model.bin").read_bytes(), b"keep")
 
     @unittest.skipUnless(os.name == "posix", "needs a symlink")
     def test_a_link_is_deleted_and_not_followed(self):
@@ -531,6 +572,117 @@ class DiarizerTest(Base):
         self.installs.cancel("diarizer")
         self.assertEqual(self.wait("diarizer")["phase"], "cancelled")
         self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
+
+    def slow_unpacking(self):
+        """An archive that takes seconds to unpack once it has arrived."""
+        archive(self.root / "model", {"m/nemotron-3-diarization.onnx": os.urandom(200_000)})
+        real = install_diarizer._Arriving.readinto
+
+        def slow(source, buffer):
+            time.sleep(0.05)
+            return real(source, memoryview(buffer)[:2000])
+
+        patch(self, install_diarizer._Arriving, "readinto", slow)
+
+    def test_unpacking_reports_how_far_it_is(self):
+        self.slow_unpacking()
+        self.installs.add("diarizer")
+        first = self.wait("diarizer", ("unpacking",))
+        end = time.time() + 10
+        while (now := self.installs.status()["diarizer"])["got"] == first["got"]:
+            self.assertLess(time.time(), end)
+            time.sleep(0.02)
+        self.assertEqual(now["phase"], "unpacking")
+        self.assertLess(first["got"], now["got"])
+        self.assertLess(now["got"], now["total"])
+
+    def test_stop_while_unpacking_leaves_nothing(self):
+        self.slow_unpacking()
+        self.installs.add("diarizer")
+        self.wait("diarizer", ("unpacking",))
+        start = time.time()
+        self.installs.cancel("diarizer")
+        self.assertEqual(self.wait("diarizer")["phase"], "cancelled")
+        self.assertLess(time.time() - start, 2)
+        self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
+
+    def install(self):
+        self.installs.add("diarizer")
+        self.assertEqual(self.wait("diarizer")["phase"], "done")
+
+    def split_run(self, split):
+        upload(self.project, "a.wav", wav())
+        rid = self.project.state()["recordings"][0]["id"]
+        self.project.update_recording(rid, split=split)
+        self.write()
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Waiting(FakeEngine):
+            def transcribe(self, *a, **kw):
+                go.wait(10)
+                return super().transcribe(*a, **kw)
+
+        self.job.engine_cls = Waiting
+        patch(self, diarize, "turns", lambda *a: go.wait(10) and [])
+        self.assertEqual(self.job.start({"recordings": [rid], "model": "small"}), {"ok": True})
+        return go
+
+    def test_it_is_deleted_and_can_be_downloaded_again(self):
+        self.install()
+        self.assertTrue(diarize.removable(self.data))
+        self.assertIsNone(self.installs.remove("diarizer"))
+        self.assertFalse(diarize.diarizer_dir(self.data).exists())
+        self.assertEqual(diarize.diarizer_state(self.data), "missing")
+        self.assertEqual(list(self.data.glob(".part-*")), [])
+        self.assertEqual(self.installs.status(), {})
+        self.assertEqual(self.installs.remove("diarizer"), "Speaker splitting cannot be deleted")
+        self.install()
+        self.assertEqual(diarize.diarizer_state(self.data), "installed")
+
+    def test_its_size_leaves_out_the_audio_of_a_run(self):
+        self.install()
+        size = diarize.disk_size(self.data)
+        audio = diarize.diarizer_dir(self.data) / f"{project.SPLIT_PREFIX}x.wav"
+        audio.write_bytes(b"a" * 1000)
+        self.assertEqual(diarize.disk_size(self.data), size)
+
+    def test_it_stays_while_a_run_splits_speakers(self):
+        self.install()
+        go = self.split_run(True)
+        self.assertEqual(self.installs.remove("diarizer"), "Stop the transcription first")
+        self.assertEqual(diarize.diarizer_state(self.data), "installed")
+        go.set()
+        self.job.wait(10)
+        self.assertIsNone(self.installs.remove("diarizer"))
+
+    def test_a_run_that_splits_nothing_does_not_keep_it(self):
+        self.install()
+        self.split_run(False)
+        self.assertIsNone(self.installs.remove("diarizer"))
+
+    def test_it_stays_while_it_downloads(self):
+        self.gate.clear()
+        self.installs.add("diarizer")
+        self.wait("diarizer", ("downloading",))
+        self.assertEqual(self.installs.remove("diarizer"), "Stop the download first")
+
+    def test_an_open_file_keeps_all_of_it(self):
+        self.install()
+        with mock.patch.object(Path, "rename", side_effect=PermissionError("in use")):
+            error = self.installs.remove("diarizer")
+        self.assertIn("Close Transcribey and try again", error)
+        self.assertEqual(diarize.diarizer_state(self.data), "installed")
+
+    @unittest.skipUnless(os.name == "posix", "needs a symlink")
+    def test_an_install_elsewhere_is_left_alone(self):
+        self.install()
+        outside = self.root / "outside"
+        diarize.diarizer_dir(self.data).rename(outside)
+        diarize.diarizer_dir(self.data).symlink_to(outside)
+        self.assertFalse(diarize.removable(self.data))
+        self.assertEqual(self.installs.remove("diarizer"), "Speaker splitting cannot be deleted")
+        self.assertTrue((outside / "model.onnx").is_file())
 
     def test_the_disk_needs_room_for_the_peak_not_only_the_download(self):
         room = diarize.SIZE + installs.SPARE

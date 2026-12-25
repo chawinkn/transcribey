@@ -118,8 +118,14 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   downloads through `fetch.download` the nightly tool (no checksum) and the model (`MODEL_SIZE`,
   `MODEL_SHA256`), copies only the needed archive members, and replaces `<data>/diarizer/` only when
   complete. It refuses to replace a folder that is neither empty nor an earlier install.
-- `install(data_dir, system, on_progress, cancelled, prefix)` serves both the command and
-  `Installs`.
+- Each archive is decompressed once, in a thread that reads the file while it downloads. The model's
+  size and checksum are still checked before anything is installed. If a download starts again from
+  the beginning, or the unpacking fails, it runs again on the downloaded file. A file in an archive over
+  `MEMBER_LIMIT` is refused.
+- `install(data_dir, system, on_progress, cancelled, prefix, on_unpack)` serves both the command
+  and `Installs`.
+- `removable(data_dir)` is true for an install in the data folder itself, not linked from
+  elsewhere; `/api/state` then sends its size on disk as `env.diarizer.disk`.
 
 ## `models.py`, `installs.py`, and `fetch.py`
 
@@ -138,15 +144,17 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - `Installs(data_dir, job)` runs downloads on one worker thread; the rest wait in a queue. A name is
   a model's, `diarizer`, or `nvidia`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
   `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`,
-  `converting`, `done`, `cancelled` or `error`. `close()` stops everything.
+  `unpacking`, `converting`, `done`, `cancelled` or `error`. While `unpacking`, `got` and `total`
+  count what is unpacked (speaker splitting: archive bytes read; NVIDIA: bytes written). `close()` stops everything.
 - A download needs the free space first, writes into a `.part-` folder, and renames it into place
   only when complete. On start, `Installs` removes `.part-` leftovers that nothing has written to
   for an hour (`STALE`), because another copy of the app may share the folder.
 - A model with `convert` is converted inside the same `.part-` folder by a child process
   (`convert_weights`; in the packaged app, `Transcribey.exe --convert`), so stopping it frees its
   memory at once.
-- Deletion renames the folder to a `.part-` name first, so a stop halfway never leaves a model that
-  looks installed.
+- Deletion renames the folder to a `.part-` name first, so a stop halfway never leaves a model,
+  speaker splitting or NVIDIA files that look installed. Speaker splitting stays while a run splits
+  speakers (`job.unless_splitting`).
 - Locks: `Installs` holds its lock while it calls `job.unless_using(folder, change)`, which takes
   the `Job` lock. The order is always `Installs`, then `Job`, never the reverse.
 - `fetch.download(url, dest, sha256, size, on_progress, cancelled)` accepts only HTTPS, redirects
@@ -351,7 +359,8 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   sizes, and times each start. It also closes and reopens the app at once, starts it while another
   program holds the data folder, the project file, or the lock file, uploads a Speex file, closes it
   with an unsaved edit, cancels and repeats a log-off under a running job, starts over while an audio
-  copy is held open, and uninstalls it. With `NVIDIA_FILES`
+  copy is held open, deletes speaker splitting and the model in use from the page, and uninstalls
+  it. With `NVIDIA_FILES`
   set, it also loads the real NVIDIA files in the installed app and deletes them. With `typhoon`, it
   only downloads and converts that model, and transcribes a clip with it.
 - `packaging/media/build.py` builds the app's own PyAV against an FFmpeg under the LGPL that has every

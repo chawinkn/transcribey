@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from contextlib import redirect_stdout
@@ -13,8 +14,9 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import FakeEngine, hold_open, seg, upload, wav
+from test_diarize import archive
 
-from transcribey import project, server
+from transcribey import diarize, fetch, install_diarizer, models, project, server, transcribe
 from transcribey.project import Project
 from transcribey.transcribe import Job
 
@@ -99,6 +101,88 @@ class PageTest(unittest.TestCase):
         with mock.patch.object(project, "DELETE_WAIT", 0, create=True):
             with hold_open({f"{rid}.wav" for rid in ids}):
                 self.drive("release", url)
+
+    @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
+    def test_unpacking_shows_how_far_it_is_and_can_be_stopped(self):
+        exe = diarize.tool_path(self.tmp).name
+        lib = "bin/x.dll" if os.name == "nt" else "lib/libonnxruntime.so"
+        tool = archive(self.tmp / "tool", {f"p/bin/{exe}": b"tool", f"p/{lib}": b"l"})
+        # random bytes, so the archive is big enough to take seconds at the speed below
+        model = archive(self.tmp / "model", {"m/nemotron-3-diarization.onnx": os.urandom(400_000)})
+        real = install_diarizer._Arriving.readinto
+
+        def slow(source, buffer):
+            time.sleep(0.05)
+            return real(source, memoryview(buffer)[:2000])
+
+        def download(url, dest, on_progress=None, **_):
+            data = (tool if "nightly" in url else model).read_bytes()
+            Path(dest).write_bytes(data)
+            on_progress(len(data), len(data))
+
+        p, url = self.serve()
+        upload(p, "a.wav", wav())
+        p.update_recording(p.state()["recordings"][0]["id"], split=True)
+        out = redirect_stdout(io.StringIO())
+        with (
+            out,
+            mock.patch.object(install_diarizer._Arriving, "readinto", slow),
+            mock.patch.object(fetch, "download", download),
+        ):
+            self.drive("unpacking", url)
+        self.assertEqual(
+            sorted(f.name for f in (self.tmp / "work").iterdir()),
+            ["audio", "project.json", "transcribey.lock"],
+        )
+
+    def test_the_model_in_use_can_be_deleted_down_to_the_last_one(self):
+        p, url = self.serve()
+        upload(p, "a.wav", wav())
+        p.replace_lines(p.state()["recordings"][0]["id"], [seg(0, "kept")])
+        for name in ("small", "medium"):
+            folder = models.model_dir(p.dir, name)
+            folder.mkdir(parents=True)
+            for file in models.MODEL_INFO[name]["source"]["files"]:
+                (folder / file).write_bytes(b"x")
+        with (
+            mock.patch.object(models, "cached_dir", lambda source: None),
+            mock.patch.object(transcribe, "cuda_count", lambda: 0),
+        ):
+            self.drive("deleteModels", url)
+        self.assertEqual(list((p.dir / "models").iterdir()), [])
+        self.assertEqual([ln["text"] for ln in p.state()["lines"]], ["kept"])
+
+    def installed_splitting(self, p):
+        diarize.tool_path(p.dir).parent.mkdir(parents=True)
+        diarize.tool_path(p.dir).write_bytes(b"tool")
+        (diarize.diarizer_dir(p.dir) / "model.onnx").write_bytes(b"m" * 3_000_000)
+
+    @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
+    def test_speaker_splitting_can_be_deleted(self):
+        p, url = self.serve()
+        upload(p, "a.wav", wav())
+        rid = p.state()["recordings"][0]["id"]
+        p.update_recording(rid, split=True)
+        p.replace_lines(rid, [seg(0, "kept")])
+        self.installed_splitting(p)
+        speakers = p.state()["speakers"]
+        self.drive("deleteSplitting", url)
+        self.assertFalse(diarize.diarizer_dir(p.dir).exists())
+        state = p.state()
+        self.assertEqual([ln["text"] for ln in state["lines"]], ["kept"])
+        self.assertEqual(state["speakers"], speakers)
+        self.assertEqual([r["name"] for r in state["recordings"]], ["a"])
+
+    @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
+    def test_speaker_splitting_can_be_deleted_without_a_recording(self):
+        p, url = self.serve()
+        self.installed_splitting(p)
+        self.drive("deleteSplitting", url)
+        self.assertFalse(diarize.diarizer_dir(p.dir).exists())
+
+    def test_the_busy_bar_fades_with_reduced_motion(self):
+        _, url = self.serve()
+        self.drive("reducedMotion", url)
 
     def test_an_unreadable_project_file_is_shown(self):
         (self.tmp / "work").mkdir()

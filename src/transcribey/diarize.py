@@ -50,6 +50,22 @@ def diarizer_state(data_dir):
     return "installed" if tool_path(data_dir).is_file() and model.is_file() else "missing"
 
 
+def removable(data_dir):
+    """Whether speaker splitting is installed in the data folder itself, not linked from
+    elsewhere."""
+    folder = diarizer_dir(data_dir)
+    inside = folder.resolve() == Path(data_dir).resolve() / folder.name
+    return inside and not folder.is_symlink() and diarizer_state(data_dir) == "installed"
+
+
+def disk_size(data_dir):
+    """The bytes of the install, without the audio copy of a run."""
+    files = diarizer_dir(data_dir).rglob("*")
+    return sum(
+        p.stat().st_size for p in files if p.is_file() and not p.name.startswith(SPLIT_PREFIX)
+    )
+
+
 def parse_turns(output):
     """[[start, end, who], ...] by start time from the tool's output; other lines are ignored."""
     found = (_TURN.fullmatch(line) for line in output.splitlines())

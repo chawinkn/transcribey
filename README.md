@@ -29,7 +29,7 @@ Tuned for **Thai and English**, including mixed speech:
 - **Separate conversations**: Keep several calls or interviews apart in one project, each with its own transcript.
 - **Speaker splitting** (optional): Separates up to eight speakers in one file, on your computer. Name them, merge them, or move a single line to another speaker.
 - **Local transcription**: Whisper models (`small` to `large-v3`) running on NVIDIA GPUs (CUDA 12) with automatic CPU fallback.
-- **Downloads from the page**: Get or delete speech models, and install speaker splitting, without a terminal.
+- **Downloads from the page**: Get or delete speech models and speaker splitting, without a terminal.
 - **Thai and English tuned**: Optimized segmentation and vocabulary hints for mixed speech.
 - **In-browser review**:
   - Floating player with speed controls, looping, and auto-advance.
@@ -140,7 +140,7 @@ The browser opens at http://127.0.0.1:8765. Work is saved to `transcribey_work/`
 The **Speech model** list in step 2 shows each model's quality and size. Your browser remembers your choice.
 
 - Downloads run one at a time, and you can stop them. The app verifies each file's checksum and saves the model to `models/<name>/` in the data folder.
-- To free disk space, click the trash icon of a model that isn't in use.
+- To free disk space, click the trash icon of a model. If it's the model in use, the app says which model it uses next. If no model is left, download one before you transcribe again.
 - A general model that's already in your Hugging Face cache counts as installed.
 
 | Model | Download | Notes |
@@ -177,7 +177,9 @@ To install it:
 1. In step 1, under **Who speaks**, select **Several people: split automatically**.
 2. Click **Download speaker splitting**.
 
-The download is about 180 MB, and the installed files take about 420 MB in `diarizer/` inside the data folder.
+The download is about 180 MB, and the installed files take about 420 MB in `diarizer/` inside the data folder. The page unpacks the files while they download, and shows the progress of what's left.
+
+To delete speaker splitting, in step 2, click the trash icon next to **Speaker splitting is installed**.
 
 If you prefer a command, run one of the following, and then reload the page:
 

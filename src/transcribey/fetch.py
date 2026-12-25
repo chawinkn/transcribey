@@ -37,8 +37,9 @@ def _check(cancelled):
         raise Cancelled()
 
 
-def download(url, dest, sha256=None, size=None, on_progress=None, cancelled=None):
+def download(url, dest, sha256=None, size=None, on_progress=None, cancelled=None, on_restart=None):
     """url into dest. on_progress(got, total) is called as bytes arrive; total is 0 when unknown.
+    on_restart() is called before dest is emptied to begin again.
     Raises OSError with a plain message, or Cancelled."""
     if not _secure(url):
         raise OSError(f"refusing a download without https: {url}")
@@ -54,6 +55,8 @@ def download(url, dest, sha256=None, size=None, on_progress=None, cancelled=None
             try:
                 with opener.open(request, timeout=TIMEOUT) as r:
                     if got and r.status != 206:  # no resume: the file comes again from the start
+                        if on_restart:
+                            on_restart()
                         f.seek(0)
                         f.truncate()
                         digest, got = hashlib.sha256(), 0
