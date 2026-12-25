@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import diarize, installs, models, transcribe
+from . import diarize, installs, models, nvidia, transcribe
 
 OK = {"ok": True}
 STATIC = {
@@ -63,6 +63,18 @@ def set_separate(p, b):
         return {"error": "separate must be true or false"}, 400
     p.set_separate(on)
     return OK
+
+
+def nvidia_env(data):
+    return {
+        "state": nvidia.state(data),
+        "size": nvidia.SIZE,
+        "disk": nvidia.DISK,
+        "need": nvidia.NEED + installs.SPARE,
+        "small_card": nvidia.small_card(),
+        # files of another version, which the page can still delete
+        "old": nvidia.folder(data).is_dir() and not nvidia.installed(data),
+    }
 
 
 # JSON POST routes: path -> (project, job, body) -> response, or (response, status code).
@@ -177,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
                     "cuda": transcribe.cuda_count(),
                     "py": sys.version.split()[0],
                     "packaged": getattr(sys, "frozen", False),
+                    "nvidia": nvidia_env(self.project.dir),
                     "models": models.model_catalog(self.project.dir),
                     "diarizer": {
                         "state": diarize.diarizer_state(self.project.dir),

@@ -10,9 +10,11 @@ Dependencies: stdlib only, plus `faster-whisper` (which pulls in `av` and `numpy
 
 Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__` and `desktop`, no
 cycles.
-`models` and `fetch` import no other module of the package. `transcribe` also imports `models`;
+`models`, `fetch` and `nvidia` import no other module of the package. `transcribe` also imports
+`models` and `nvidia`;
 `install_diarizer` imports `diarize` and `fetch`; `installs` imports `diarize`, `fetch`,
-`install_diarizer` and `models`; `server` also imports `installs`, `models` and `diarize`; `desktop`
+`install_diarizer`, `models` and `nvidia`; `server` also imports `installs`, `models`, `nvidia` and
+`diarize`; `desktop`
 also imports `installs` and `convert_weights`. All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
@@ -134,7 +136,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `state`, `terms` and `removable` (it has a folder in the data folder). A Thai model also has
   `vocabulary_max`, the vocabulary characters it uses.
 - `Installs(data_dir, job)` runs downloads on one worker thread; the rest wait in a queue. A name is
-  a model's, or `diarizer`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
+  a model's, `diarizer`, or `nvidia`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
   `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`,
   `converting`, `done`, `cancelled` or `error`. `close()` stops everything.
 - A download needs the free space first, writes into a `.part-` folder, and renames it into place
@@ -150,6 +152,35 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - `fetch.download(url, dest, sha256, size, on_progress, cancelled)` accepts only HTTPS, redirects
   included. It resumes a dropped connection, gives up after `RETRIES` attempts that get no further,
   checks size and checksum, and raises `OSError` or `Cancelled`.
+
+## `nvidia.py`
+
+The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` and
+`cublasLt64_12.dll` (and their license) from the pinned `nvidia-cublas-cu12` wheel on PyPI, in
+`<data>/nvidia/`. CTranslate2's Windows wheel is built without cuDNN, so cuDNN isn't needed.
+
+- `state(data_dir)` is `installed`, `missing` (the page offers the download), `driver` (the card is
+  fine, the driver is older than `MIN_DRIVER`) or `""`. Only 64-bit Windows with a card of
+  `MIN_COMPUTE` and `MIN_MEMORY` gets an offer, and a Python installation that already has the
+  files (pip or `PATH`) doesn't.
+- `card()` and `small_card()` ask `System32\nvidia-smi.exe`. Only an answer with a card is kept,
+  and after a timeout the next question waits `RETRY_SECONDS`.
+- `small_card()` is true below `LARGE_MEMORY`. The page then starts with Whisper Small and says
+  that the large models don't fit.
+- `use_data(folder)` is called by `Job`. `load()` loads both DLLs by full path in the engine's
+  process, so that CTranslate2, which asks by name, gets them and none from the `PATH`. The
+  server's process never loads them, so deletion only needs the engine's process to end.
+- `usable()` is false in the packaged app until the files are installed (and after a failed load),
+  which makes `cuda_count()` 0. Elsewhere it is always true.
+- The page gets `env.nvidia` in `/api/state`: `{state, size, disk, need, small_card, old}`, sizes in bytes.
+  `old` means an `nvidia` folder that isn't `installed`, which the page can delete. The tests are
+  `tests/test_nvidia.py` and `tests/test_nvidia_page.py` (headless Chrome, skipped without it).
+- `Installs` downloads the wheel with `fetch.download`, keeps the members in `FILES`, and renames
+  the folder into place. `add("nvidia")` is refused unless the state is `missing`.
+  `remove("nvidia")` goes through `Job.unless_busy`, which drops the idle engine first.
+- The idle engine's key includes `installed()`, so the first run after a download loads a new one.
+- `packaging/check_nvidia.py` downloads and loads the real files on Windows, without a card. It
+  also fails when `ctranslate2.dll` starts to name another NVIDIA library.
 
 ## `transcribe.py`
 
@@ -292,7 +323,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - One copy runs at a time: a named mutex, which the installer checks as `AppMutex`. A second start
   brings the first window to the front. While the first copy shows no window (it starts or closes),
   the second one waits up to `WAIT_SECONDS`, takes over if the mutex comes free, and else says so.
-- It sets `CUDA_VISIBLE_DEVICES=-1`, because the package holds no NVIDIA files.
+- The package holds no NVIDIA files: the card is used only with the files of the data folder
+  (`nvidia.usable()`).
 - Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
   `localStorage` survives, or any free port when that is taken.
 - The window is pywebview with WebView2. Without WebView2, a message box links to its download.
@@ -308,5 +340,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   setup file, which leaves the data folder alone on uninstall.
 - `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), opens
   it again offline to check that the data and the downloaded model are reused, times each start,
-  cancels and repeats a log-off under a running job, and uninstalls it. `.github/workflows/windows.yml` runs all of this, fails
+  cancels and repeats a log-off under a running job, and uninstalls it. With `NVIDIA_FILES` set, it also
+  loads the real NVIDIA files in the installed app and deletes them. `.github/workflows/windows.yml`
+  runs all of this, fails
   when the setup file is over 80 MB, and drafts a release on a `v*` tag.

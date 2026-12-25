@@ -189,8 +189,6 @@ def form_closing(closing):
 
 
 def run(webview, data):
-    # TODO: remove when the app can download the NVIDIA files, which the package does not hold
-    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     transcribe.add_nvidia_dll_dirs()
     try:
         project = Project(data)

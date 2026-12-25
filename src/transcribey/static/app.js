@@ -125,6 +125,10 @@
     return e;
   }
 
+  // whether a card is here that the app cannot use yet
+  const isLarge = (m) => m.size > 2.5e9;
+  const TOO_SMALL = "Its memory is too small for the large models (3 GB).";
+  const cardWaits = (e) => ["missing", "driver"].includes(e.nvidia?.state);
   function renderEnv() {
     const e = S.env,
       b = $("#envBox");
@@ -142,13 +146,26 @@
           ", then start this program again.",
         ),
       );
-    else if (e.cuda > 0) $("#gpuHint").textContent = "NVIDIA graphics card found. Much faster.";
+    else if (cardWaits(e))
+      b.append(
+        el(
+          "div",
+          { class: "box warn" },
+          e.nvidia.state === "driver"
+            ? "This app uses the processor, which is much slower. See step 2 about your NVIDIA graphics card."
+            : "This app uses the processor, which is much slower than your NVIDIA graphics card. See step 2 to use the card.",
+        ),
+      );
+    else if (e.cuda > 0)
+      $("#gpuHint").textContent = e.nvidia?.small_card
+        ? `NVIDIA graphics card found. ${TOO_SMALL} Choose a smaller one, such as Whisper Small.`
+        : "NVIDIA graphics card found. Much faster.";
     else if (e.packaged)
       b.append(
         el(
           "div",
           { class: "box warn" },
-          "This app uses the processor for now, even if your computer has an NVIDIA graphics card. That is much slower: try a short recording first and choose Whisper Small.",
+          "This app uses the processor, because it found no NVIDIA graphics card that it can use. That is much slower: try a short recording first and choose Whisper Small.",
         ),
       );
     else
@@ -181,7 +198,7 @@
     const have = models()
         .filter((m) => m.state === "installed")
         .map((m) => m.name),
-      device = S.env.cuda > 0 ? "gpu" : "cpu",
+      device = S.env.cuda > 0 && !S.env.nvidia?.small_card ? "gpu" : "cpu",
       fallback = models().find((m) => m.default === device)?.name;
     return [picked, fallback].find((name) => have.includes(name)) || have[0] || "";
   }
@@ -206,6 +223,8 @@
     return { ...state, env: S.env };
   }
   const modelTitle = (name) => models().find((m) => m.name === name)?.title;
+  const OTHER_TITLES = { diarizer: "speaker splitting", nvidia: "NVIDIA files" };
+  const titleOf = (name) => modelTitle(name) || OTHER_TITLES[name] || name;
   const bytes = (n) => (n >= 4e8 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
   // what a thing that is not installed offers
   function stage(name) {
@@ -242,8 +261,9 @@
         stop(),
       ];
     if (kind === "error") return [button("Try again", `Try again: download ${title}`, "")];
-    if (name !== "diarizer") return [button("Download", `Download ${title}`, "", DOWN)];
-    const text = `Download ${title} (${bytes(S.env.diarizer.size)})`;
+    const size = S.env[name]?.size;
+    if (!size) return [button("Download", `Download ${title}`, "", DOWN)];
+    const text = `Download ${title} (${bytes(size)})`;
     return [button(text, text, "", DOWN)];
   }
   function showProgress(host, name) {
@@ -254,10 +274,7 @@
       pct = !step && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
     if (pct === null) bar.removeAttribute("value");
     else bar.value = pct;
-    bar.setAttribute(
-      "aria-label",
-      `${step || "Downloading"} ${modelTitle(name) || "speaker splitting"}`,
-    );
+    bar.setAttribute("aria-label", `${step || "Downloading"} ${titleOf(name)}`);
     host.querySelector(".pct").textContent = step || (pct === null ? "Starting" : `${pct}%`);
   }
   const focusPart = (host, part) =>
@@ -413,7 +430,70 @@
       showProgress(host, "diarizer");
     }
   }
+  async function removeNvidia() {
+    const question = S.env.nvidia.old
+      ? "Delete the old NVIDIA files?"
+      : `Delete the NVIDIA files? This frees ${bytes(S.env.nvidia.disk)}. The app then uses the processor until you download them again.`;
+    if (!(await ask(question, { ok: "Delete" }))) return;
+    try {
+      await api("/api/install/remove", { name: "nvidia" });
+    } catch (e) {
+      await tell(e.message);
+    }
+    await syncInstalls();
+  }
+  const trashNvidia = () =>
+    iconButton(TRASH, {
+      class: "trash",
+      "data-part": "del",
+      "aria-label": "Delete NVIDIA files",
+      title: "Delete NVIDIA files",
+      onclick: removeNvidia,
+    });
+  // Step 2: the files that let the app use an NVIDIA card
+  function nvidiaParts(n, kind) {
+    if (kind === "driver")
+      return [
+        "If your NVIDIA graphics card is a GeForce GTX 16 series, RTX 20 series, or newer, update its driver to version 528.33 or later, then restart Transcribey. Older cards can't be used.",
+      ];
+    if (kind === "installed")
+      return [el("span", {}, `NVIDIA files are installed (${bytes(n.disk)}).`), trashNvidia()];
+    const controls = dlControls("nvidia", "NVIDIA files", kind, "nvidia");
+    if (kind === "waiting" || kind === "busy") return controls;
+    const link = el(
+      "a",
+      { href: "https://docs.nvidia.com/cuda/eula/index.html", target: "_blank", rel: "noopener" },
+      "NVIDIA's license",
+    );
+    return [
+      ...(kind === "error" ? [el("div", { class: "nvline mbad" }, installs.nvidia.error)] : []),
+      el(
+        "div",
+        { class: "nvline" },
+        `To use your NVIDIA graphics card, download NVIDIA's files once: ${bytes(n.size)}. ${n.small_card ? `${TOO_SMALL} ` : ""}They take ${bytes(n.disk)} of disk space, and installing needs ${bytes(n.need)} free. By downloading them, you accept `,
+        link,
+        ".",
+      ),
+      ...controls,
+    ];
+  }
+  function renderNvidia() {
+    const n = S.env.nvidia,
+      host = $("#nvidia"),
+      state = n?.state || "",
+      kind = state === "missing" ? stage("nvidia") : state,
+      error = kind === "error" ? installs.nvidia.error : "",
+      old = n?.old && kind !== "waiting" && kind !== "busy";
+    repaint(host, JSON.stringify([kind, error, old]), () =>
+      host.replaceChildren(
+        ...(kind ? nvidiaParts(n, kind) : []),
+        ...(old ? [el("span", {}, "Old NVIDIA files are on this computer."), trashNvidia()] : []),
+      ),
+    );
+    showProgress(host, "nvidia");
+  }
   function renderInstalls() {
+    renderNvidia();
     renderModels();
     renderSplits();
     updateModelHint();
@@ -433,6 +513,10 @@
     else {
       const m = models().find((x) => x.name === chosen()) || {};
       if (!(S.env.cuda > 0) && m.slow) h.push("This model is very slow without a graphics card. ");
+      if (S.env.cuda > 0 && S.env.nvidia?.small_card && isLarge(m))
+        h.push(
+          "This model doesn't fit your graphics card, so the run can move to the processor, which is much slower. ",
+        );
       if (m.thai) h.push("Made for Thai, so set Language to Thai.");
     }
     $("#modelHint").textContent = h.join("");
@@ -452,7 +536,12 @@
   }
   // not refresh(): a download can finish while the user types in a name or a line
   async function refreshEnv() {
-    if (await loadState().catch(() => null)) renderInstalls();
+    const device = () => JSON.stringify([S.env.cuda, S.env.nvidia?.state]),
+      before = device();
+    if (!(await loadState().catch(() => null))) return;
+    // the note about the processor is rebuilt only on a change, so an open part of it stays open
+    if (device() === before) renderInstalls();
+    else renderEnv();
   }
   async function syncInstalls() {
     await refreshEnv();
@@ -487,9 +576,11 @@
       const said = [];
       for (const [name, item] of changed) {
         if (!ACTIVE.includes(installs[name]?.phase)) continue;
-        const title = name === "diarizer" ? "Speaker splitting" : modelTitle(name) || name;
-        if (item.phase === "done") said.push(`${title} is installed.`);
-        if (item.phase === "error") said.push(`${title} was not installed. ${item.error}`);
+        const title = titleOf(name).replace(/^s/, "S");
+        const verb = name === "nvidia" ? "are" : "is";
+        if (item.phase === "done") said.push(`${title} ${verb} installed.`);
+        const was = name === "nvidia" ? "were" : "was";
+        if (item.phase === "error") said.push(`${title} ${was} not installed. ${item.error}`);
       }
       installs = reply.items;
       if (said.length) $("#instLive").textContent = said.join(" ");
