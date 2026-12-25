@@ -79,15 +79,23 @@
   const tell = (msg) => ask(msg, { ok: "OK", cancel: "" });
   // a select face the page can cut with an ellipsis
   const face = () => el("button", {}, el("selectedcontent"));
+  const tellLeft = (folder) =>
+    tell([
+      "Some audio copies are still in use, so they are not deleted yet. They are in ",
+      code(folder),
+      ". Transcribey deletes them the next time it starts, or when you next click Start over.",
+    ]);
   async function save(path, body) {
-    let saved = true;
+    let saved = true,
+      left = null;
     try {
-      await api(path, body);
+      left = (await api(path, body)).left;
     } catch (e) {
       saved = false;
       await tell(e.message);
     }
     await refresh();
+    if (left) await tellLeft(left);
     return saved;
   }
   // a picked option can still hold the focus, so look up to its select
@@ -122,6 +130,7 @@
       b = $("#envBox");
     b.textContent = "";
     $("#gpuHint").textContent = "";
+    if (S.notice) b.append(el("div", { class: "box bad" }, S.notice));
     if (!e.engine)
       b.append(
         el(
@@ -516,48 +525,55 @@
     $("#drop").classList.remove("over");
     if (e.dataTransfer.files.length) upload([...e.dataTransfer.files]);
   });
-  function upload(files) {
-    return files
-      .reduce(
-        (p, f) =>
-          p.then(
-            () =>
-              new Promise((res) => {
-                const x = new XMLHttpRequest();
-                x.open("POST", `/api/upload?name=${encodeURIComponent(f.name)}`);
-                x.upload.onprogress = (e) => {
-                  $("#upMsg").classList.remove("err");
-                  $("#upMsg").replaceChildren(
-                    "Adding ",
-                    code(f.name),
-                    `… ${Math.round(e.loaded / 1048576)} of ${Math.round(e.total / 1048576)} MB`,
-                  );
-                };
-                x.onload = () => {
-                  let j = {};
-                  try {
-                    j = JSON.parse(x.responseText);
-                  } catch (_) {}
-                  $("#upMsg").classList.toggle("err", !!j.error);
-                  if (j.error) $("#upMsg").textContent = j.error;
-                  else $("#upMsg").replaceChildren("Added ", ...codes(j.added || []));
-                  res();
-                };
-                x.onerror = () => {
-                  $("#upMsg").classList.add("err");
-                  $("#upMsg").replaceChildren("Could not send ", code(f.name));
-                  res();
-                };
-                x.send(f);
-              }),
-          ),
-        Promise.resolve(),
-      )
-      .then(async () => {
-        await refresh();
-        for (const r of S.recordings) picks.set(r.id, true);
-        renderPeople();
-      });
+  // what the files added since the page was last idle came to
+  let adding = 0,
+    added = [],
+    failed = [];
+  function sendFile(f) {
+    return new Promise((res) => {
+      const x = new XMLHttpRequest(),
+        fail = (why) => {
+          // the reason often names the file already
+          failed.push(why.includes(f.name) ? why : `${f.name}: ${why}`);
+          res();
+        };
+      x.open("POST", `/api/upload?name=${encodeURIComponent(f.name)}`);
+      x.upload.onprogress = (e) => {
+        $("#upMsg").classList.remove("err");
+        $("#upMsg").replaceChildren(
+          "Adding ",
+          code(f.name),
+          `… ${Math.round(e.loaded / 1048576)} of ${Math.round(e.total / 1048576)} MB`,
+        );
+      };
+      x.onload = () => {
+        let j = {};
+        try {
+          j = JSON.parse(x.responseText);
+        } catch (_) {}
+        if (j.error || !j.added) return fail(j.error || "Could not add the file");
+        added.push(...j.added);
+        res();
+      };
+      x.onerror = x.onabort = () => fail("Could not send the file");
+      x.send(f);
+    });
+  }
+  async function upload(files) {
+    if (!adding++) {
+      added = [];
+      failed = [];
+    }
+    for (const f of files) await sendFile(f);
+    adding--;
+    $("#upMsg").classList.toggle("err", failed.length > 0);
+    $("#upMsg").replaceChildren(
+      ...(added.length ? [el("div", {}, "Added ", ...codes(added))] : []),
+      ...failed.map((why) => el("div", {}, `Not added. ${why}`)),
+    );
+    await refresh();
+    for (const r of S.recordings) picks.set(r.id, true);
+    renderPeople();
   }
   function runText(r) {
     const name = (c) => ({ th: "Thai", en: "English" })[c] || c,
@@ -708,6 +724,7 @@
                   return;
                 const i = S.recordings.findIndex((o) => o.id === r.id),
                   near = S.recordings[i + 1] || S.recordings[i - 1];
+                releaseAudio();
                 if (!(await save("/api/recording/remove", { id: r.id }))) focusKey(`del-${r.id}`);
                 else if (near) focusKey(`rec-${near.id}`);
                 else $("#pick").focus();
@@ -1142,29 +1159,68 @@
     await refresh();
   }
 
+  // edits the server has not confirmed: Line id -> {id, ...changed fields}
   const pend = new Map();
-  let saveT = null;
-  function queue(id, patch) {
-    pend.set(id, Object.assign(pend.get(id) || { id }, patch));
-    $("#saveState").textContent = "Saving…";
-    $("#saveState").dataset.state = "saving";
-    clearTimeout(saveT);
-    saveT = setTimeout(flush, 600);
+  let saveT = null,
+    saving = null,
+    saves = 0; // confirmed ones
+  function saveState(state, text) {
+    $("#saveState").textContent = text;
+    $("#saveState").dataset.state = state;
   }
-  async function flush() {
+  function saveSoon(delay) {
+    clearTimeout(saveT);
+    saveT = setTimeout(autosave, delay);
+  }
+  function queue(id, patch) {
+    // a new object each time, so that a save can tell that the edit changed while it was sent
+    pend.set(id, { ...pend.get(id), id, ...patch });
+    saveState("saving", "Saving…");
+    saveSoon(600);
+  }
+  async function sendEdits() {
     const u = [...pend.values()];
-    pend.clear();
-    if (!u.length) return true;
     try {
       await api("/api/lines", { updates: u });
-      $("#saveState").textContent = "Saved";
-      $("#saveState").dataset.state = "saved";
     } catch (e) {
-      $("#saveState").textContent = `Not saved: ${e.message}`;
-      $("#saveState").dataset.state = "error";
+      saveState("error", `Not saved: ${e.message}. Trying again…`);
+      saveSoon(3000);
       return false;
     }
+    saves++;
+    for (const x of u) if (pend.get(x.id) === x) pend.delete(x.id);
+    if (!pend.size) saveState("saved", "Saved");
     return true;
+  }
+  // one request at a time, so that an older edit never arrives after a newer one
+  async function flush() {
+    while (saving) await saving;
+    if (!pend.size) return true;
+    saving = sendEdits();
+    const ok = await saving;
+    saving = null;
+    return ok;
+  }
+  async function autosave() {
+    // a moved Line changes the Speakers, so the page must be drawn again
+    const moved = [...pend.values()].some((u) => u.spk);
+    if ((await flush()) && moved) await refresh();
+  }
+  // the server's Lines do not hold what is still unsaved
+  function applyPending() {
+    for (const u of pend.values()) {
+      const l = S.lines.find((x) => x.id === u.id);
+      if (!l) continue;
+      const r = rec(l.rec);
+      if (r) r.touched = true; // so that a new run asks before it replaces the edit
+      if (u.ok !== undefined) l.ok = u.ok;
+      if (u.spk && u.spk !== "new") l.spk = u.spk;
+      if (u.text !== undefined) {
+        Object.assign(l, { text: u.text, edited: true, unsure: false });
+        l.reasons = [];
+        l.unsure_words = [];
+      }
+    }
   }
   // a line leaves the filter once it is reviewed; keep holds its place
   function visible(keep) {
@@ -1309,8 +1365,7 @@
     who.onchange = async () => {
       await flush();
       queue(l.id, { spk: who.value });
-      if (await flush()) await refresh();
-      else who.value = l.spk;
+      await autosave();
     };
     return who;
   }
@@ -1504,19 +1559,18 @@
     if (!f) return;
     const mc = $("#matchCase").checked,
       re = new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), mc ? "g" : "gi");
-    const ch = [];
+    let n = 0;
     for (const l of S.lines) {
       const t = l.text.replace(re, () => $("#repl").value);
       if (t !== l.text) {
-        ch.push({ id: l.id, text: t });
+        queue(l.id, { text: t });
         l.text = t;
+        n++;
       }
     }
-    if (ch.length) await api("/api/lines", { updates: ch });
-    $("#replMsg").textContent = ch.length
-      ? `Changed ${ch.length} line${ch.length > 1 ? "s" : ""}`
-      : "Nothing found";
+    $("#replMsg").textContent = n ? `Changed ${n} line${n > 1 ? "s" : ""}` : "Nothing found";
     renderLines();
+    await flush();
   };
 
   const player = $("#player");
@@ -1610,6 +1664,12 @@
     cur = null;
     renderBar();
   }
+  // the server cannot delete a file on Windows while the player still reads it
+  function releaseAudio() {
+    halt();
+    player.removeAttribute("src");
+    player.load();
+  }
   $("#review").ontoggle = () => {
     if ($("#review").open) $("#newTag").hidden = true;
   };
@@ -1628,16 +1688,35 @@
   });
 
   $("#reset").onclick = async () => {
-    if (
-      await ask(
-        "Delete all audio copies and transcripts in this program and start over? Your original files are not touched.",
-        { ok: "Start over" },
-      )
-    ) {
+    const stays = [];
+    if (S.kept_audio)
+      stays.push(" Older audio copies that are not on this page stay in ", code(S.kept_audio), ".");
+    if (S.kept_projects)
+      stays.push(
+        " Old project files (",
+        code("project.broken-*.json"),
+        "), which can contain a transcript, stay in ",
+        code(S.kept_projects),
+        ".",
+      );
+    const what = stays.length
+      ? [
+          "Delete the transcripts and the audio copies of the recordings on this page, and start over? Your original files are not touched.",
+          ...stays,
+        ]
+      : "Delete all audio copies and transcripts in this program and start over? Your original files are not touched.";
+    if (await ask(what, { ok: "Start over" })) {
       try {
-        await api("/api/reset", {});
+        releaseAudio();
+        const reply = await api("/api/reset", {});
+        clearTimeout(saveT);
+        while (saving) await saving; // or its failure sets the label and the retry again
+        clearTimeout(saveT);
+        pend.clear(); // a new project uses the same Line ids again
+        saveState("", "");
         $("#jobEnd").textContent = "";
-        refresh();
+        await refresh();
+        if (reply.left) await tellLeft(reply.left);
       } catch (e) {
         tell(e.message);
       }
@@ -1645,7 +1724,12 @@
   };
   async function refresh() {
     await flush();
-    S = await loadState();
+    let before;
+    do {
+      before = saves;
+      S = await loadState();
+    } while (before !== saves); // a save confirmed during the load can be missing from it
+    applyPending();
     for (const r of S.recordings) if (linesIn(r.id) && !picks.has(r.id)) picks.set(r.id, false); // already has a transcript: do not redo by default
     for (const map of [picks, modeWas]) for (const k of map.keys()) if (!rec(k)) map.delete(k);
     const key = focusedKey(),

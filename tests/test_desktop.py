@@ -14,7 +14,7 @@ from unittest import mock
 from helpers import FakeEngine
 
 from transcribey import desktop, transcribe
-from transcribey.project import Project
+from transcribey.project import FolderInUse, Project
 
 
 class ListenTest(unittest.TestCase):
@@ -74,12 +74,23 @@ class RunTest(unittest.TestCase):
         self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "-1")
 
 
+class FolderInUseTest(unittest.TestCase):
+    def test_a_folder_in_use_gives_a_message_and_no_window(self):
+        webview, error = mock.MagicMock(), FolderInUse("Another Transcribey is already using it.")
+        with mock.patch.dict(os.environ), mock.patch.object(desktop, "_message") as message:
+            with mock.patch.object(desktop, "Project", side_effect=error):
+                desktop.run(webview, Path("data"))
+        message.assert_called_once_with(str(error), 0)
+        webview.create_window.assert_not_called()
+
+
 class CloseTest(unittest.TestCase):
     def setUp(self):
         self.window, self.job, self.downloads = mock.Mock(), mock.Mock(), mock.Mock()
         self.job.running = False
+        self.window.evaluate_js.return_value = False  # the page holds no unsaved edit
         self.downloads.status.return_value = {"small": {"phase": "done"}}
-        for name, value in (("SAVE_SECONDS", 0), ("_message", mock.Mock())):
+        for name, value in (("SAVE_SECONDS", 0), ("PAGE_SECONDS", 0.2), ("_message", mock.Mock())):
             patcher = mock.patch.object(desktop, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -132,9 +143,66 @@ class CloseTest(unittest.TestCase):
                 mock.call.hide(),
                 mock.call.run_js("document.activeElement?.blur()"),
                 mock.call.save_wait(),
+                mock.call.evaluate_js(desktop.UNSAVED),
                 mock.call.destroy(),
             ],
         )
+
+    def wait_for(self, done):
+        end = time.time() + 5
+        while not done() and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(done())
+
+    def test_unsaved_edits_show_the_window_again_and_ask(self):
+        self.window.evaluate_js.return_value = True
+        desktop._message.return_value = 7  # IDNO
+        for times in (1, 2):  # after a No, the next close asks again
+            self.assertFalse(self.closing())
+            self.wait_for(lambda n=times: desktop._message.call_count == n)
+            self.wait_for(lambda n=times: self.window.show.call_count == n)
+            time.sleep(0.05)
+        self.window.destroy.assert_not_called()
+        self.assertEqual(self.window.evaluate_js.call_args.args, (desktop.UNSAVED,))
+        self.assertIn("Close anyway?", desktop._message.call_args.args[0])
+        front = 0x10000 | 0x40000  # MB_SETFOREGROUND and MB_TOPMOST
+        self.assertEqual(desktop._message.call_args.args[1] & front, front)
+        desktop._message.return_value = desktop.IDYES
+        self.assertFalse(self.closing())
+        self.wait_for(lambda: self.window.destroy.called)
+        self.assertTrue(self.closing())
+
+    def test_close_anyway_works_when_the_page_does_not_answer(self):
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+        desktop._message.return_value = desktop.IDYES
+        self.window.run_js.side_effect = lambda script: stuck.wait()
+        self.window.evaluate_js.side_effect = lambda script: stuck.wait()
+        self.assertFalse(self.closing())
+        self.wait_for(lambda: self.window.destroy.called)
+        desktop._message.assert_called_once()
+
+    def test_a_second_close_waits_for_the_page(self):
+        answer = threading.Event()
+        self.addCleanup(answer.set)
+        self.window.evaluate_js.side_effect = lambda script: answer.wait() and False
+        with mock.patch.object(desktop, "PAGE_SECONDS", 5):
+            self.assertFalse(self.closing())
+            self.assertFalse(self.closing())
+            answer.set()
+            self.wait_for(lambda: self.window.destroy.called)
+        self.window.hide.assert_called_once()
+
+    def test_a_shutdown_is_not_held_up_while_the_question_is_open(self):
+        answered = threading.Event()
+        self.addCleanup(answered.set)
+        self.window.evaluate_js.return_value = True
+        desktop._message.side_effect = lambda *a: answered.wait() and 7
+        self.assertFalse(self.closing())
+        self.wait_for(lambda: desktop._message.called)
+        args = self.args("WindowsShutDown")
+        desktop.form_closing(self.closing)(None, args)
+        self.assertFalse(args.Cancel)
 
     def args(self, reason):
         args = mock.Mock(Cancel=False)
