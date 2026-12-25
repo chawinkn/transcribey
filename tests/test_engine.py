@@ -260,6 +260,29 @@ class WhisperEngineTest(unittest.TestCase):
             self.assertEqual(Engine("m", True, lambda **kw: None).voice("a.wav"), [[1.0, 2.5]])
 
 
+class LoadTest(unittest.TestCase):
+    def test_the_warning_comes_only_when_the_card_is_given_up(self):
+        for works, device, warned in (("int8_float16", "cuda", 0), ("int8", "cpu", 1)):
+
+            class Model:
+                feature_extractor = None
+
+                def __init__(self, name, device, compute_type, works=works):
+                    if compute_type != works:
+                        raise RuntimeError(f"no {compute_type}")
+
+            library = types.ModuleType("faster_whisper")
+            library.WhisperModel = Model
+            said = []
+            with (
+                mock.patch.dict(sys.modules, {"faster_whisper": library}),
+                mock.patch.object(transcribe, "cuda_count", lambda: 1),
+            ):
+                engine = WhisperEngine("m", False, lambda said=said, **kw: said.append(kw))
+            notes = [kw["note"] for kw in said if "note" in kw]
+            self.assertEqual((engine.device, len(notes)), (device, warned))
+
+
 class FeaturesTest(unittest.TestCase):
     def test_a_block_at_a_time_gives_exactly_what_faster_whisper_gives(self):
         import numpy as np

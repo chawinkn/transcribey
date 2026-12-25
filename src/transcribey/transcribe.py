@@ -376,10 +376,11 @@ class WhisperEngine:
                 return
             except Exception as e:
                 last = e
-                part = "graphics card" if device == "cuda" else "processor"
-                self.on_status(
-                    note=f"Could not use the {part} ({str(e)[:160]}). Trying the next option."
-                )
+                if tries and (device, ctype) == tries[-1]:  # the card is given up
+                    self.on_status(
+                        note=f"Could not use the graphics card ({str(e)[:160]}), so the processor "
+                        "does the work, which is slower."
+                    )
         raise last
 
     def use_cpu(self):
