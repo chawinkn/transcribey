@@ -19,7 +19,7 @@ also imports `installs` and `convert_weights`. All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
 `Job(proj)` and `server.make_server(host, port, proj, job)`. Tests are one file per module in
-`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_nvidia.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`),
+`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`),
 with the shared helpers and fake engines in `tests/helpers.py`. Dependencies,
 entry point and ruff settings are in `pyproject.toml`.
 
@@ -147,6 +147,8 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   server's process never loads them, so deletion only needs the engine's process to end.
 - `usable()` is false in the packaged app until the files are installed (and after a failed load),
   which makes `cuda_count()` 0. Elsewhere it is always true.
+- The page gets `env.nvidia` in `/api/state`: `{state, size, disk, need}`, sizes in bytes. Its
+  tests are `tests/test_nvidia.py`.
 - `Installs` downloads the wheel with `fetch.download`, keeps the members in `FILES`, and renames
   the folder into place. `add("nvidia")` is refused unless the state is `missing`.
   `remove("nvidia")` goes through `Job.unless_busy`, which drops the idle engine first.
@@ -250,8 +252,7 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
   reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
   `speakers`, `lines`, `separate` and `env`, where `env.diarizer` is `{state, size}`
-  `env.packaged` is true in the packaged app, and `env.nvidia` is
-  `{state, size, disk, need}` in bytes.
+  and `env.packaged` is true in the packaged app.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
   answer 400 with the reason. `make_server()` creates `Installs` after it takes the port, so a

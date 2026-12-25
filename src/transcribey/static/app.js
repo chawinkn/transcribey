@@ -120,15 +120,10 @@
   // whether a card is here that the app cannot use yet
   const cardWaits = (e) => ["missing", "driver"].includes(e.nvidia?.state);
   function renderEnv() {
-    const e = S.env;
-    repaint($("#envBox"), JSON.stringify([e.engine, e.cuda, e.nvidia?.state]), () => paintEnv(e));
-    $("#gpuHint").textContent =
-      e.engine && e.cuda > 0 && !cardWaits(e) ? "NVIDIA graphics card found. Much faster." : "";
-    renderInstalls();
-  }
-  function paintEnv(e) {
-    const b = $("#envBox");
+    const e = S.env,
+      b = $("#envBox");
     b.textContent = "";
+    $("#gpuHint").textContent = "";
     if (!e.engine)
       b.append(
         el(
@@ -148,7 +143,7 @@
           "This app uses the processor, which is much slower than your NVIDIA graphics card. See step 2 to use the card.",
         ),
       );
-    else if (e.cuda > 0) return;
+    else if (e.cuda > 0) $("#gpuHint").textContent = "NVIDIA graphics card found. Much faster.";
     else if (e.packaged)
       b.append(
         el(
@@ -177,6 +172,7 @@
           ),
         ),
       );
+    renderInstalls();
   }
 
   // Step 2: speech models and downloads
@@ -514,7 +510,12 @@
   }
   // not refresh(): a download can finish while the user types in a name or a line
   async function refreshEnv() {
-    if (await loadState().catch(() => null)) renderEnv();
+    const device = () => JSON.stringify([S.env.cuda, S.env.nvidia?.state]),
+      before = device();
+    if (!(await loadState().catch(() => null))) return;
+    // the note about the processor is rebuilt only on a change, so an open part of it stays open
+    if (device() === before) renderInstalls();
+    else renderEnv();
   }
   async function syncInstalls() {
     await refreshEnv();
