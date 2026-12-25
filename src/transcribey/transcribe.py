@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import diarize, models, nvidia, project
+from .audio import BadAudio
+from .audio import frames as audio_frames
 
 
 def add_nvidia_dll_dirs():
@@ -65,8 +67,12 @@ DECODE = dict(
     no_repeat_ngram_size=10,
 )
 
-# LINE_MAX is the length of a Thai window, so that a full window is not cut again.
+# LINE_MAX is the length of a window, so that a full window is not cut again.
 LINE_GAP, LINE_MAX = 0.6, 15.0
+WINDOW = 15
+
+# Windows that Small decodes at once with Thai: about 1 GB on a graphics card.
+BATCH = 4
 
 # PONYTAIL: the part is cut out of the audio, not given as clip_timestamps, because
 # faster-whisper ignores vad_filter when clip_timestamps is set, and VAD is what keeps silence
@@ -273,7 +279,9 @@ def _split_segments(segments, turns):
             for a, b, start, end in _spans(words[lo:hi])
         ]
         if len(spans) < 2:
-            yield _line(seg["start"], seg["end"], text, conf, words, label)
+            # the span, because the segment can start with a piece timed before a pause
+            start, end = spans[0][2:4] if spans else (seg["start"], seg["end"])
+            yield _line(start, end, text, conf, words, label)
             continue
         for lo, hi, start, end, speaker in spans:
             part = "".join(w["text"] for w in words[lo:hi]).strip()
@@ -288,6 +296,47 @@ def _leading_terms(vocabulary, limit):
         return vocabulary
     comma = vocabulary.rfind(",", 0, limit + 1)
     return vocabulary[: comma if comma > 0 else limit]
+
+
+# Frames of 10 ms whose spectrum is computed at once.
+FEATURE_BLOCK = 30_000
+
+
+class _Features:
+    """faster-whisper's feature extractor with exactly its result, and the spectrum computed a
+    block at a time: for a whole 1-hour track at once, that takes over 2 GB more."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def __call__(self, waveform, padding=160, chunk_length=None):
+        import numpy as np
+
+        fe = self._inner
+        if chunk_length is not None:
+            fe.n_samples = chunk_length * fe.sampling_rate
+            fe.nb_max_frames = fe.n_samples // fe.hop_length
+        n_fft, hop = fe.n_fft, fe.hop_length
+        x = np.pad(waveform.astype(np.float32, copy=False), (0, padding))
+        x = np.pad(x, n_fft // 2, mode="reflect")
+        frames = (len(x) - n_fft) // hop  # without the last one, as faster-whisper drops it
+        window = np.hanning(n_fft + 1)[:-1].astype("float32")
+        magnitudes = np.empty((n_fft // 2 + 1, frames), dtype=np.float32)
+        for lo in range(0, frames, FEATURE_BLOCK):
+            hi = min(lo + FEATURE_BLOCK, frames)
+            part = x[lo * hop : (hi - 1) * hop + n_fft]
+            stft = fe.stft(part, n_fft, hop, window=window, center=False, return_complex=True)
+            magnitudes[:, lo:hi] = np.abs(stft.astype("complex64")) ** 2
+        # in one go: a product of blocks can differ in the last digit, and so change a transcript
+        mel = fe.mel_filters @ magnitudes
+        np.log10(np.clip(mel, 1e-10, None, out=mel), out=mel)
+        np.maximum(mel, mel.max() - 8.0, out=mel)
+        mel += 4.0
+        mel /= 4.0
+        return mel
 
 
 class WhisperEngine:
@@ -328,14 +377,16 @@ class WhisperEngine:
                     )
                 )
                 self._model = WhisperModel(self.model_name, device=device, compute_type=ctype)
+                self._model.feature_extractor = _Features(self._model.feature_extractor)
                 self.device = device
                 return
             except Exception as e:
                 last = e
-                part = "graphics card" if device == "cuda" else "processor"
-                self.on_status(
-                    note=f"Could not use the {part} ({str(e)[:160]}). Trying the next option."
-                )
+                if tries and (device, ctype) == tries[-1]:  # the card is given up
+                    self.on_status(
+                        note=f"Could not use the graphics card ({str(e)[:160]}), so the processor "
+                        "does the work, which is slower."
+                    )
         raise last
 
     def use_cpu(self):
@@ -344,21 +395,12 @@ class WhisperEngine:
 
     @staticmethod
     def load_audio(path):
-        # We decode ourselves because some PyAV versions break faster-whisper's own loader.
-        import av
         import numpy as np
 
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
-        chunks = []
-        with av.open(str(path)) as c:
-            for frame in c.decode(c.streams.audio[0]):
-                for f in resampler.resample(frame):
-                    chunks.append(f.to_ndarray().reshape(-1))
-        for f in resampler.resample(None) or []:
-            chunks.append(f.to_ndarray().reshape(-1))
-        if not chunks:
-            raise RuntimeError("no audio could be read from this file")
-        return np.concatenate(chunks).astype(np.float32) / 32768.0
+        chunks = [f.to_ndarray().reshape(-1) for f in audio_frames(path)]
+        audio = np.concatenate(chunks).astype(np.float32)
+        audio /= 32768.0  # in place: a long recording is hundreds of MB
+        return audio
 
     def transcribe(self, audio_path, language, prompt, clip=None):
         """(duration in seconds of the whole audio, iterator of {start, end, text, conf, no_speech,
@@ -371,16 +413,21 @@ class WhisperEngine:
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
         # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more. The Thai
         # models write no time marks, so the plain reader can end a window inside a word; the
-        # batched one ends it at a pause where there is one. The vocabulary goes into hotwords
-        # only: with initial_prompt too, a window's prompt holds it twice.
+        # batched one ends it at a pause where there is one. Small with Thai selected uses it too,
+        # several windows at once, because that was much faster; it writes time marks, so its Lines
+        # still break at sentences. The vocabulary goes into hotwords only: with initial_prompt
+        # too, a window's prompt holds it twice.
         reader, reader_options = self._model, {}
         name = Path(self.model_name).name
         if name in models.THAI_MODELS:
             prompt = _leading_terms(prompt, models.MODEL_INFO[name]["vocabulary_max"])
+            reader_options = dict(batch_size=1, chunk_length=WINDOW)
+        elif (models.listed_name(self.model_name), language) == ("small", "th"):
+            reader_options = dict(batch_size=BATCH, chunk_length=WINDOW, without_timestamps=False)
+        if reader_options:
             from faster_whisper import BatchedInferencePipeline
 
             reader = BatchedInferencePipeline(self._model)
-            reader_options = dict(batch_size=1, chunk_length=15)
         segments, info = reader.transcribe(
             audio,
             language=language or None,
@@ -449,22 +496,17 @@ def _engine_worker(conn, inner, model_name, prefer_cpu, data):
             msg = conn.recv()
         except EOFError:
             return
-        if msg[0] == "voice":
-            try:
-                conn.send(("voice", engine.voice(msg[1])))
-            except Exception as e:
-                conn.send(("error", f"{type(e).__name__}: {e}"))
-            continue
-        if msg[0] != "transcribe":
-            continue  # a cancel that arrived after the run had already ended
         try:
+            if msg[0] == "voice":
+                conn.send(("voice", engine.voice(msg[1])))
+                continue
             dur, segments = engine.transcribe(*msg[1:])
             conn.send(("start", dur, getattr(engine, "language", "")))
             for seg in segments:
-                if conn.poll() and conn.recv()[0] == "cancel":
-                    break
                 conn.send(("seg", seg))
             conn.send(("end",))
+        except BadAudio as e:
+            conn.send(("bad_audio", str(e)))
         except Exception as e:
             conn.send(("error", f"{type(e).__name__}: {e}"))
 
@@ -479,10 +521,15 @@ class EngineCrashed(RuntimeError):
     pass
 
 
+class Stopped(BaseException):
+    """The user stopped the run. Not an Exception, so that no handler of a failure takes it."""
+
+
 class ProcessEngine:
     """The engine interface with INNER running in a child process, so a native crash there (a CUDA
     abort) becomes an error here instead of killing the server. The child, and its loaded model,
-    lives as long as this."""
+    lives as long as this, or until cancelled() is true while this waits for it: ending the process
+    is the only way to stop loading a model or reading a long Recording."""
 
     INNER = WhisperEngine
 
@@ -490,13 +537,14 @@ class ProcessEngine:
     def available(cls):
         return cls.INNER.available()
 
-    def __init__(self, model_name, prefer_cpu, on_status):
+    def __init__(self, model_name, prefer_cpu, on_status, cancelled=lambda: False):
         self.model_name, self.on_status, self.language, self.device = (
             model_name,
             on_status,
             "",
             None,
         )
+        self.cancelled = cancelled
         try:
             self._start(prefer_cpu)
         except EngineCrashed:
@@ -528,7 +576,12 @@ class ProcessEngine:
     def _recv(self):
         """Next message other than a status update, which goes straight to on_status."""
         while True:
+            if self.cancelled():
+                self._stop()
+                raise Stopped
             try:
+                if not self._conn.poll(0.1):
+                    continue
                 kind, *rest = self._conn.recv()
             except (EOFError, OSError):
                 self._proc.join(5)
@@ -544,53 +597,30 @@ class ProcessEngine:
         self._stop()
         self._start(True)
 
-    def transcribe(self, audio_path, language, prompt, clip=None):
-        self._conn.send(("transcribe", str(audio_path), language, prompt, clip))
+    def _ask(self, *message):
+        self._conn.send(message)
         kind, rest = self._recv()
+        if kind == "bad_audio":
+            raise BadAudio(rest[0])
         if kind == "error":
             raise RuntimeError(rest[0])
-        dur, self.language = rest
-        return dur, _SegmentStream(self)
+        return rest
+
+    def transcribe(self, audio_path, language, prompt, clip=None):
+        dur, self.language = self._ask("transcribe", str(audio_path), language, prompt, clip)
+        return dur, self._segments()
+
+    def _segments(self):
+        while True:
+            kind, rest = self._recv()
+            if kind == "end":
+                return
+            if kind == "error":
+                raise RuntimeError(rest[0])
+            yield rest[0]
 
     def voice(self, audio_path):
-        self._conn.send(("voice", str(audio_path)))
-        kind, rest = self._recv()
-        if kind == "error":
-            raise RuntimeError(rest[0])
-        return rest[0]
-
-
-class _SegmentStream:
-    """Segments from the child. close() before the end (a cancel) stops the child's run and reads
-    up to its end, so the pipe is clean for the next run, even if no segment was read yet."""
-
-    def __init__(self, engine):
-        self._engine, self._open = engine, True
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        if not self._open:
-            raise StopIteration
-        try:
-            kind, rest = self._engine._recv()
-        except EngineCrashed:
-            self._open = False
-            raise
-        if kind == "seg":
-            return rest[0]
-        self._open = False
-        if kind == "error":
-            raise RuntimeError(rest[0])
-        raise StopIteration
-
-    def close(self):
-        if self._open:
-            self._open = False
-            self._engine._conn.send(("cancel",))
-            while self._engine._recv()[0] not in ("end", "error"):
-                pass
+        return self._ask("voice", str(audio_path))[0]
 
 
 @dataclass(frozen=True)
@@ -615,6 +645,7 @@ class Job:
         self._engine, self._engine_key = None, None
         self._splits = False
         self._source = None  # what the latest run loads
+        self._load_note = ""  # what went wrong while the engine loaded
         self._thread = None
         self._split_seconds, self._split_since = 0.0, None
 
@@ -694,7 +725,13 @@ class Job:
         if message is not None:
             self._set(message=message)
         if note is not None:
-            self._set(note=note)
+            self._note(note)
+
+    def _note(self, note):
+        """Add to the run's warnings, which stay on the page after it."""
+        with self._lock:
+            if note not in self._st["note"]:
+                self._st["note"] = f"{self._st['note']} {note}".strip()
 
     def start(self, opts):
         with self._lock:
@@ -746,6 +783,7 @@ class Job:
                 who="",
                 model=model,
                 skipped=[],
+                unread=[],  # [Recording id, name, why] of each whose audio cannot be read
                 failed=None,
             )
             self._split_seconds, self._split_since = 0.0, None
@@ -809,8 +847,13 @@ class Job:
         # voice detection needs no particular model
         if self._engine_key != key and not (run.check and self._engine):
             self._engine = self._engine_key = None
-            self._engine = self.engine_cls(run.source, run.prefer_cpu, self._on_status)
+            self._engine = self.engine_cls(
+                run.source, run.prefer_cpu, self._on_status, lambda: self._cancelled
+            )
             self._engine_key = key
+            self._load_note = self._st["note"]
+        elif not run.check:
+            self._note(self._load_note)  # a later run on the same engine is as slow
         return self._engine
 
     def _run(self, ids, run):
@@ -839,30 +882,32 @@ class Job:
                     else rec.get("duration") or 0.0,
                     message="",
                 )
-                if run.check:
-                    try:
+                try:
+                    if run.check:
                         self._check(engine, rid, name)
-                    except EngineCrashed:
-                        self._engine = self._engine_key = None
-                        raise
-                    continue
-                turns = None
-                if run.stretch:
-                    turns = self.project.turns(rid) or None
-                elif rec["split"]:
-                    turns = self._turns(rid, name)
-                    if turns is None:
-                        break
-                    if not turns:  # keep what is there, names included
-                        with self._lock:
-                            self._st["skipped"] = self._st["skipped"] + [rid]
                         continue
-                done += self._transcribe_or_fall_back(engine, rid, name, run, turns)
+                    turns = None
+                    if run.stretch:
+                        turns = self.project.turns(rid) or None
+                    elif rec["split"]:
+                        turns = self._turns(rid, name)
+                        if turns is None:
+                            break
+                        if not turns:  # keep what is there, names included
+                            with self._lock:
+                                self._st["skipped"] = self._st["skipped"] + [rid]
+                            continue
+                    done += self._transcribe_or_fall_back(engine, rid, name, run, turns)
+                except BadAudio as e:  # the others can still be read
+                    with self._lock:
+                        self._st["unread"] = self._st["unread"] + [[rid, name, str(e)]]
             self._set(
                 phase="cancelled" if self._cancelled else "done",
                 message="",
                 seconds=round(time.time() - t_start),
             )
+        except Stopped:
+            self._set(phase="cancelled", message="")
         except Exception as e:
             self._set(
                 phase="error",
@@ -870,19 +915,24 @@ class Job:
                 trace=traceback.format_exc()[-1500:],
             )
         finally:
+            if self._st["phase"] != "done":  # its process may be gone, or still at work
+                # the local name too: the process then ends here, before the run shows as over
+                self._engine = self._engine_key = engine = None
             self._set(running=False)
 
     def _transcribe_or_fall_back(self, engine, rid, name, run, turns):
         for attempt in (0, 1):
             try:
                 return self._transcribe(engine, rid, name, run, turns)
+            except BadAudio:
+                raise  # neither the graphics card's fault nor another device's to fix
             except Exception as e:
                 if isinstance(e, EngineCrashed):
                     self._engine = self._engine_key = None  # its process is gone
                 if engine.device != "cuda" or attempt or self._cancelled:
                     raise
-                self._set(
-                    note=f"The graphics card failed while working ({str(e)[:160]}). "
+                self._note(
+                    f"The graphics card failed while working ({str(e)[:160]}). "
                     "Switching to the processor, which is slower."
                 )
                 self._engine_key = None
@@ -893,7 +943,7 @@ class Job:
     def _audio(self, rid, name):
         a = self.project.audio(rid)
         if not a:
-            raise RuntimeError(f"the audio file for {name} is missing")
+            raise BadAudio(f"The audio file for {name} is missing.")
         return a[0]
 
     def _turns(self, rid, name):
@@ -904,6 +954,8 @@ class Job:
         try:
             path = self._audio(rid, name)
             return diarize.turns(path, self.project.dir, lambda: self._cancelled)
+        except BadAudio:
+            raise
         except Exception:
             self._set(failed="split")
             raise
@@ -923,10 +975,7 @@ class Job:
         path = self._audio(rid, name)
         self._set(message=f"Reading {name}'s audio…")
         dur, segments = engine.transcribe(path, run.language, run.prompt, run.stretch)
-        try:
-            return self._collect(engine, rid, name, run, dur, segments, path, turns)
-        finally:
-            getattr(segments, "close", lambda: None)()
+        return self._collect(engine, rid, name, run, dur, segments, path, turns)
 
     def _collect(self, engine, rid, name, run, dur, segments, path, turns):
         t0, dur = (run.stretch[0], run.stretch[1] - run.stretch[0]) if run.stretch else (0.0, dur)
@@ -970,10 +1019,10 @@ class Job:
         self._set(message=f"Checking {name} for missed speech…")
         try:
             return engine.voice(path)
-        except EngineCrashed:
+        except (EngineCrashed, BadAudio):
             raise
         except Exception as e:
-            self._set(
-                note=f"Could not check {name} for missed speech ({str(e)[:160]}), "
+            self._note(
+                f"Could not check {name} for missed speech ({str(e)[:160]}), "
                 "so none is shown for it."
             )

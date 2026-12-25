@@ -11,6 +11,7 @@ import tempfile
 import wave
 from pathlib import Path
 
+from . import audio
 from .project import SPLIT_PREFIX
 
 COMMAND = "python -m transcribey.install_diarizer"
@@ -74,27 +75,15 @@ def parse_turns(output):
 
 def _write_wav(audio_path, wav_path, cancelled):
     """The audio as 16 kHz mono 16-bit, frame by frame. False when cancelled."""
-    import av
-
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
-    with av.open(str(audio_path)) as c, wave.open(str(wav_path), "wb") as out:
+    with wave.open(str(wav_path), "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(16000)
 
-        def write(frame):
-            for f in resampler.resample(frame) or []:
-                out.writeframes(f.to_ndarray().tobytes())
-
-        if not c.streams.audio:
-            raise RuntimeError("no audio could be read from this file")
-        for frame in c.decode(c.streams.audio[0]):
+        for frame in audio.frames(audio_path):
             if cancelled():
                 return False
-            write(frame)
-        write(None)
-        if not out.getnframes():
-            raise RuntimeError("no audio could be read from this file")
+            out.writeframes(frame.to_ndarray().tobytes())
     return True
 
 

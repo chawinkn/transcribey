@@ -267,6 +267,25 @@ const scenarios = {
     const style = `getComputedStyle(document.querySelector("body > progress:last-child"))`;
     await expect(`${style}.animationName === "fade" && ${style}.backgroundImage !== "none"`);
   },
+  async unreadFile() {
+    await until(`document.querySelectorAll("[data-pick]").length === 2`);
+    const ticks = `[...document.querySelectorAll("[data-pick]")].map((c) => c.checked).join()`;
+    await run(`document.querySelectorAll("[data-pick]").forEach((c) => c.checked || c.click())`);
+    await run(`document.querySelector("#go").click()`);
+    const end = `document.querySelector("#jobEnd").textContent`;
+    await until(`${end}.includes("Not everything was transcribed")`);
+    for (const words of ["broken: The file is empty.", "The other recordings are done", "Could not use the graphics card (no memory)."])
+      await expect(`${end}.includes(${JSON.stringify(words)})`);
+    await until(`${ticks} === "false,true"`);
+  },
+  async folderFromSource() {
+    await until(`document.body?.classList.contains("ready")`);
+    await expect(`document.querySelector("#dataFolder").textContent === "transcribey_work"`);
+  },
+  async folderPackaged() {
+    await until(`document.body?.classList.contains("ready")`);
+    await until(`document.querySelector("#dataFolder").textContent === "%LOCALAPPDATA%\\\\Transcribey"`);
+  },
   async notice() {
     await until(`document.body?.classList.contains("ready")`);
     await expect(`document.querySelector("#envBox").textContent.includes("project.broken-")`);

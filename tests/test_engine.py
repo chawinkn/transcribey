@@ -1,7 +1,9 @@
+import multiprocessing
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -10,13 +12,15 @@ from unittest import mock
 
 from helpers import IsolatedEngine
 
-from transcribey import models
+from transcribey import models, transcribe
 from transcribey.models import MODEL_FILES, MODEL_INFO, THAI_MODELS, model_catalog
 from transcribey.transcribe import (
     CLIP_PAD,
     DECODE,
     EngineCrashed,
+    Stopped,
     WhisperEngine,
+    _Features,
 )
 
 
@@ -236,6 +240,63 @@ class WhisperEngineTest(unittest.TestCase):
         self.assertNotIn("batch_size", plain[0])
         self.assertEqual((segs[0]["start"], segs[0]["words"][0]["end"]), (9.5, 10.0))
 
+    def _batched_engine(self, model, device, calls):
+        """An engine on model that records how it reads."""
+
+        def segment(start):
+            return type("S", (), {"start": start, "end": start + 1, "text": f"w{start}"})
+
+        class Model:
+            def transcribe(self, audio, **kw):
+                calls.append(("plain", kw))
+                return iter([segment(0.0)]), type("Info", (), {"language": "th"})
+
+        class Pipeline:
+            def __init__(self, model):
+                pass
+
+            def transcribe(self, audio, **kw):
+                calls.append(("batched", kw))
+                return iter([segment(0.0)]), type("Info", (), {"language": "th"})
+
+        class Engine(WhisperEngine):
+            load_audio = staticmethod(lambda path: [0.0] * 16000 * 100)
+
+            def _load(self, prefer_cpu):
+                self._model, self.device = Model(), device
+
+        library = types.ModuleType("faster_whisper")
+        library.BatchedInferencePipeline = Pipeline
+        patch = mock.patch.dict(sys.modules, {"faster_whisper": library})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return Engine(model, device == "cpu", lambda **kw: None)
+
+    def test_only_small_with_thai_reads_several_windows_at_once(self):
+        cached = MODEL_INFO["small"]["source"]["revision"]
+        for model, language, batched in (
+            ("/data/models/small", "th", True),
+            (f"/cache/snapshots/{cached}", "th", True),
+            ("small", "th", True),
+            ("/data/models/small", "en", False),
+            ("/data/models/small", "", False),
+            ("large-v3", "th", False),
+            ("someone/custom-model", "th", False),
+            ("someone/small", "th", False),
+        ):
+            for device in ("cpu", "cuda"):
+                with self.subTest(model=model, language=language, device=device):
+                    calls = []
+                    engine = self._batched_engine(model, device, calls)
+                    list(engine.transcribe("a.wav", language, "names")[1])
+                    reader, got = calls[0]
+                    self.assertEqual(reader, "batched" if batched else "plain")
+                    self.assertEqual({k: got[k] for k in DECODE}, DECODE)
+                    self.assertEqual(got["hotwords"], "names")
+                    expected = (4, 15, False) if batched else (None, None, None)
+                    keys = ("batch_size", "chunk_length", "without_timestamps")
+                    self.assertEqual(tuple(got.get(k) for k in keys), expected)
+
     def test_voice_lists_seconds_with_voice(self):
         vad = types.ModuleType("faster_whisper.vad")
         vad.VadOptions = lambda **kw: kw
@@ -254,6 +315,54 @@ class WhisperEngineTest(unittest.TestCase):
             {"faster_whisper": types.ModuleType("faster_whisper"), "faster_whisper.vad": vad},
         ):
             self.assertEqual(Engine("m", True, lambda **kw: None).voice("a.wav"), [[1.0, 2.5]])
+
+
+class LoadTest(unittest.TestCase):
+    def test_the_warning_comes_only_when_the_card_is_given_up(self):
+        for works, device, warned in (("int8_float16", "cuda", 0), ("int8", "cpu", 1)):
+
+            class Model:
+                feature_extractor = None
+
+                def __init__(self, name, device, compute_type, works=works):
+                    if compute_type != works:
+                        raise RuntimeError(f"no {compute_type}")
+
+            library = types.ModuleType("faster_whisper")
+            library.WhisperModel = Model
+            said = []
+            with (
+                mock.patch.dict(sys.modules, {"faster_whisper": library}),
+                mock.patch.object(transcribe, "cuda_count", lambda: 1),
+            ):
+                engine = WhisperEngine("m", False, lambda said=said, **kw: said.append(kw))
+            notes = [kw["note"] for kw in said if "note" in kw]
+            self.assertEqual((engine.device, len(notes)), (device, warned))
+
+
+class FeaturesTest(unittest.TestCase):
+    def test_a_block_at_a_time_gives_exactly_what_faster_whisper_gives(self):
+        import numpy as np
+        from faster_whisper.feature_extractor import FeatureExtractor
+
+        noise = np.random.default_rng(0).normal(0, 0.1, 16000 * 20).astype("float32")
+        noise[16000 * 5 : 16000 * 12] *= 1e-4  # a quiet stretch, which the floor clips
+        for bands in (80, 128):  # Large v3 and Turbo use 128
+            for block in (700, transcribe.FEATURE_BLOCK):
+                with mock.patch.object(transcribe, "FEATURE_BLOCK", block):
+                    lean = _Features(FeatureExtractor(feature_size=bands))
+                    whole = FeatureExtractor(feature_size=bands)
+                    for samples, options in (
+                        (noise, {}),
+                        (noise[:1000], {}),
+                        (noise[:0], {}),
+                        (noise[:112000], {"chunk_length": 7}),
+                        (noise, {"padding": False}),
+                    ):
+                        got, want = lean(samples, **options), whole(samples, **options)
+                        self.assertEqual((got.shape, got.dtype), (want.shape, want.dtype))
+                        np.testing.assert_array_equal(got, want)
+                        self.assertEqual(lean.nb_max_frames, whole.nb_max_frames)
 
 
 class ProcessEngineTest(unittest.TestCase):
@@ -293,22 +402,24 @@ class ProcessEngineTest(unittest.TestCase):
         self.assertEqual(engine.device, "cpu")
         self.assertTrue(any("graphics card" in n.get("note", "") for n in notes))
 
-    def test_cancel_stops_the_child_and_the_same_process_serves_the_next_run(self):
-        engine = IsolatedEngine("slow", True, lambda **kw: None)
-        segs = engine.transcribe("a.wav", "th", "")[1]
-        first = next(segs)["text"]
-        t = time.time()
-        segs.close()
-        self.assertLess(time.time() - t, 1.0)
-        again = next(engine.transcribe("a.wav", "th", "")[1])["text"]
-        self.assertEqual((first.split()[1], again.split()[2:]), (again.split()[1], ["line", "0"]))
-
-    def test_closing_before_reading_still_leaves_the_pipe_clean(self):
-        engine = IsolatedEngine("slow", True, lambda **kw: None)
-        engine.transcribe("a.wav", "th", "")[1].close()
-        self.assertEqual(
-            next(engine.transcribe("a.wav", "th", "")[1])["text"].split()[2:], ["line", "0"]
-        )
+    def test_cancel_ends_the_child_whatever_it_is_doing(self):
+        for model, work in (
+            ("hang-load", None),
+            ("hang-read", lambda engine: engine.transcribe("a.wav", "th", "")),
+            ("hang-voice", lambda engine: engine.voice("a.wav")),
+            ("slow", lambda engine: list(engine.transcribe("a.wav", "th", "")[1])),
+        ):
+            with self.subTest(model=model):
+                stop = threading.Event()
+                timer = threading.Timer(1.5, stop.set)
+                t = time.time()
+                timer.start()
+                with self.assertRaises(Stopped):
+                    engine = IsolatedEngine(model, True, lambda **kw: None, stop.is_set)
+                    for _ in range(5):  # the slow one needs more than one run
+                        work(engine)
+                self.assertLess(time.time() - t, 5.0)
+                self.assertEqual(multiprocessing.active_children(), [])
 
 
 class StartTest(unittest.TestCase):

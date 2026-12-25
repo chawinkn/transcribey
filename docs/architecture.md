@@ -8,7 +8,7 @@ Visual rules for the page: `docs/DESIGN.md`.
 Dependencies: stdlib only, plus `faster-whisper` (which pulls in `av` and `numpy`). Domain terms:
 `GLOSSARY.md`; user-facing changes: `CHANGELOG.md`.
 
-Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__` and `desktop`, no
+Import direction: `project` <- `audio` <- `diarize` <- `transcribe` <- `server` <- `__main__` and `desktop`, no
 cycles.
 `models`, `fetch` and `nvidia` import no other module of the package. `transcribe` also imports
 `models` and `nvidia`;
@@ -111,7 +111,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - `diarizer_state(data_dir)` is `installed`, `missing` or `unsupported` (no build in `PLATFORMS`).
   `SIZE` (about what an install downloads) is sent to the page; `NEED` (about what it takes on
   disk at its peak) is for the free space check.
-- `turns(audio_path, data_dir, cancelled)` writes a 16 kHz mono WAV with PyAV, runs the tool in
+- `turns(audio_path, data_dir, cancelled)` writes a 16 kHz mono WAV from `audio.frames()`, runs the tool in
   that folder and returns `[[start, end, cluster]]` parsed from stdout and stderr (turns may
   overlap), or None when cancelled (the process is killed). A nonzero exit raises `RuntimeError`.
 - `install_diarizer.py` is run as `python -m transcribey.install_diarizer [--data DIR]`. It
@@ -206,7 +206,13 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
 - Loads CUDA float16, then CUDA int8_float16, then CPU int8; `use_cpu()` reloads on the CPU;
   `available()` is static, and only looks for `faster_whisper`: loading it takes a second, and only
   the engine's process needs it.
-- Own PyAV `load_audio`, not faster-whisper's loader.
+- Own PyAV `load_audio`, not faster-whisper's loader. It reads through `audio.frames()`, which the
+  diarizer also uses. A file that can't be read to its end raises `BadAudio`, with the reason in
+  words for the user, so a part of a Recording never passes for all of it.
+- `_Features` replaces faster-whisper's feature extractor. It gives bit for bit the same array, but
+  computes the spectrum in blocks of `FEATURE_BLOCK` frames, which takes over 2 GB less for a 1-hour
+  track. The mel product stays one operation: in blocks, its last digits can differ. It calls the library's `stft`, so `pyproject.toml` bounds the
+  `faster-whisper` versions to those that `FeaturesTest` ran against.
 - `transcribe(path, language, prompt, clip=None)` returns
   `(seconds, iterator of {start, end, text, conf, no_speech, words})`; the detected language is in
   `.language`. A `clip` cuts the audio, padded by `CLIP_PAD`, with times staying absolute.
@@ -214,11 +220,13 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
 - `voice(path)` returns `[[start, end]]` from faster-whisper's VAD.
 
 **`ProcessEngine`** has the same interface and runs `INNER` (a `WhisperEngine`) in a spawned child
-(`_engine_worker`; Pipe messages status, ready, failed, start, seg, end, error, cancel, voice).
+(`_engine_worker`; Pipe messages status, ready, failed, start, seg, end, error, bad_audio,
+transcribe, voice).
 - A native crash raises `EngineCrashed` instead of killing the server; a crash while loading on the
   GPU retries on the CPU.
-- Segments arrive as a `_SegmentStream`; its `close()` (called by `Job` in a `finally`) cancels and
-  drains an unfinished run.
+- While it waits for the child, it polls `cancelled()`. When that is true, it ends the process and
+  raises `Stopped`, so **Stop** also works while a model loads or a long Recording is read. `Job`
+  drops the engine after every run that doesn't end as `done`.
 
 **`Job(project, engine_cls=ProcessEngine)`** holds the rules.
 - `start(opts)` loads a listed model from `load_dir()`, never by name, and refuses it when there
@@ -236,7 +244,10 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   to a Recording in the current run. `ids` lists the Recordings of the run and `spans` maps each to
   the `[start, end]` of its Lines so far; the page draws them as live timeline lanes. `skipped`
   lists split Recordings in which no speaker was found (left unchanged; the run goes on). `failed`
-  is `"split"` when the error came from finding who speaks, else null. `elapsed` is the whole run;
+  is `"split"` when the error came from finding who speaks, else null. `unread` lists
+  `[id, name, why]` for each Recording whose audio raised `BadAudio` (left unchanged; the run goes
+  on, without a graphics card fallback). `note` collects the run's warnings, which the page keeps
+  after the run; a later run on the same engine repeats the ones from loading it. `elapsed` is the whole run;
   `listen` leaves out the time spent finding who speaks, for the page's time estimate.
 - A full run of a split Recording calls `diarize.turns` before transcribing. A part transcribed
   again reuses the stored turns.
@@ -256,13 +267,15 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   only the whole terms at the start of the list that fit in its `vocabulary_max` characters
   (without a comma, the list is cut at that length), because a longer list garbles its text. With a
   `vocabulary_max` of 0, it gets no vocabulary. The run record keeps the full list.
+- Small with Thai selected is the exception: it goes through the pipeline with `batch_size=4`
+  (`BATCH`) and `without_timestamps=False`.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 
 **`lines_from_segments(segments, turns=None)`** turns segments into Lines:
 - drops empty text and segments with no_speech > 0.8 and conf < -1.0;
 - splits at word pauses >= 0.6 s (`LINE_GAP`), snapping the cut to a word start or syllable edge,
-  cap 15 s (`LINE_MAX`, the length of a Thai window);
+  cap 15 s (`LINE_MAX`, the length of a window);
 - each Line carries `words` [{text, prob}]; split Lines get confidence from word probabilities;
 - `_join_fragments` then joins a Line cut inside a Thai word (the next starts with a vowel or mark
   that cannot start a word, or this one ends with a vowel that needs a consonant after it) and a
