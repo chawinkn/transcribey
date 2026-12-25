@@ -118,7 +118,7 @@ class FilesTest(Base, Fake):
 
     def names(self):
         """What the data folder holds beside the project."""
-        project = {"audio", "project.json", "s1.wav"}
+        project = {"audio", "project.json", "s1.wav", "transcribey.lock"}
         return sorted(p.name for p in self.data.rglob("*") if p.name not in project)
 
     def run_job(self):
