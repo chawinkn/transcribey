@@ -10,8 +10,9 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import audio, diarize, models, nvidia, project
+from . import diarize, models, nvidia, project
 from .audio import BadAudio
+from .audio import frames as audio_frames
 
 
 def add_nvidia_dll_dirs():
@@ -389,7 +390,7 @@ class WhisperEngine:
     def load_audio(path):
         import numpy as np
 
-        chunks = [f.to_ndarray().reshape(-1) for f in audio.frames(path)]
+        chunks = [f.to_ndarray().reshape(-1) for f in audio_frames(path)]
         return np.concatenate(chunks).astype(np.float32) / 32768.0
 
     def transcribe(self, audio_path, language, prompt, clip=None):
