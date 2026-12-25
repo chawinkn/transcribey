@@ -365,8 +365,7 @@ class WhisperEngine:
     def _use_one_window(self):
         self._one_window = True
         self.on_status(
-            note="The graphics card ran out of memory. Reading one part at a time, "
-            "which is slower."
+            note="The graphics card ran out of memory. Reading one part at a time, which is slower."
         )
 
     def use_cpu(self):
