@@ -284,7 +284,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   exports with real mouse input, splits the speakers of a clip with two voices, opens it again offline
   to check that the data and the downloaded model are reused, checks the window on three screen
   sizes, times each start, cancels and repeats a log-off under a running job, and uninstalls it. With
-  `typhoon`, it only downloads and converts that model.
+  `typhoon`, it only downloads and converts that model, and transcribes a clip with it.
 - `.github/workflows/windows.yml` runs all of this, fails when the setup file is over 80 MB, and
   drafts a release on a `v*` tag. The Typhoon test downloads 6.2 GB, so a pull request runs it only
   with the label `test-conversion`.

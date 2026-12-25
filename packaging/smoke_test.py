@@ -3,13 +3,13 @@ computer without Transcribey: python packaging/smoke_test.py SETUP.exe [typhoon]
 With typhoon, only the download and conversion of that model are tested.
 If the test is killed on an elevated computer, delete the value Transcribey.exe under the HKLM key
 SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments, because it opens a
-debugging port."""
+debugging port. A killed test can also leave the screen's scaling changed, so set it again in the
+Windows settings."""
 
 import base64
 import ctypes
 import json
 import os
-import shutil
 import socket
 import statistics
 import struct
@@ -455,16 +455,21 @@ def set_screen(width, height, percent):
     done = done and not user32.ChangeDisplaySettingsW(mode, 0) and scaling(percent) == percent
     if done:
         time.sleep(3)  # the desktop and its taskbar settle after a change
-    else:
-        print(f"NOT TESTED: this screen cannot do {width}x{height} at {percent}%", flush=True)
-    return done
+        return True
+    text = f"NOT TESTED: this screen cannot do {width}x{height} at {percent}%"
+    if os.environ.get("GITHUB_ACTIONS"):
+        fail(text)  # a run there must not pass without the check
+    print(text, flush=True)
+    return False
 
 
 def restore_screen(percent):
-    if percent:
-        scaling(percent)
+    """The resolution first, because a test's resolution may not support the scaling."""
     ctypes.windll.user32.ChangeDisplaySettingsW(None, 0)
     time.sleep(3)
+    if percent and scaling() != percent:
+        scaling(percent)
+        time.sleep(3)
 
 
 def check_window(case):
@@ -519,12 +524,6 @@ def save_export(target):
     send(dialog, WM_COMMAND, 1)  # IDOK, the Save button
     wait("closed save dialog", 30, lambda: not dialogs())
     wait(f"saved {path}", 30, lambda: target.is_file() and target.read_bytes() == expected)
-
-
-def save_exports(folder):
-    """The text, then the subtitles, in the same window."""
-    for kind in ("txt", "srt"):
-        save_export(folder / f"saved.{kind}")
 
 
 def install(setup, tmp):
@@ -585,36 +584,25 @@ def test_conversion(setup, tmp):
     rid = upload(speech)
 
     step("download and convert Typhoon")
-    free = [shutil.disk_usage(DATA).free]
-    began, converting = time.monotonic(), []
+    converting = False
 
     def converted():
-        free.append(shutil.disk_usage(DATA).free)
+        nonlocal converting
         done = installed("typhoon")
-        if not converting and api("/api/installs")["items"]["typhoon"]["phase"] == "converting":
-            converting.append(time.monotonic())
+        converting |= api("/api/installs")["items"]["typhoon"]["phase"] == "converting"
         return done
 
     api("/api/install", {"name": "typhoon"})
     wait("converted model", 1800, converted, pause=2)
-    ended_at = time.monotonic()
     if not converting:
         fail("the model was never converting")
-    print(
-        f"download and check {converting[0] - began:.0f} s, "
-        f"conversion {ended_at - converting[0]:.0f} s; free disk before {free[0] / 1e9:.1f} GB, "
-        f"lowest seen {min(free) / 1e9:.1f} GB, after {free[-1] / 1e9:.1f} GB",
-        flush=True,
-    )
     model = next(m for m in api("/api/state")["env"]["models"] if m["name"] == "typhoon")
     if model["state"] != "installed":
         fail(f"the model is not installed: {model}")
 
     step("transcribe with Typhoon")
-    began = time.monotonic()
     transcribe(rid, "typhoon")
     wait("finished transcription", 900, finished, pause=2)
-    print(f"transcription {time.monotonic() - began:.0f} s", flush=True)
     close(app)
     uninstall()
 
@@ -653,7 +641,8 @@ def test(setup, tmp, shot, percent):
 
     step("save exports")
     reload_page()
-    save_exports(tmp)
+    for kind in ("txt", "srt"):  # a second save in one window can fail on its own
+        save_export(tmp / f"saved.{kind}")
 
     step("split speakers")
     split_speakers(tmp)
