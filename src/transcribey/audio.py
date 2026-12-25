@@ -30,11 +30,12 @@ def frames(path):
     except MemoryError:  # the computer's fault, not the file's
         raise
     except Exception as e:
-        if read:
+        if read >= 16000:  # under a second is noise in a file that is not audio
             raise BadAudio(
                 f"The file is damaged or incomplete after {hms(read / 16000)}. "
                 "Add a complete copy of it."
             ) from e
+        read = 0
     if not read:
         if os.path.isfile(path) and not os.path.getsize(path):
             raise BadAudio("The file is empty.")
