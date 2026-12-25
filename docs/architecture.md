@@ -237,22 +237,21 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   previous Lines; earlier Recordings stay saved.
 - CUDA failure mid-job: `engine.use_cpu()`, then redo that Recording once. The engine is reused while
   (model, prefer_cpu) is unchanged and dropped if its process crashed.
-- Decode options are the `DECODE` constant. Every model goes through faster-whisper's
-  `BatchedInferencePipeline` with `chunk_length=15` (`WINDOW`) and `batch_size=4` (`BATCH`). The
-  pipeline ends a window at a pause where there is one, and cuts speech without a pause at the
-  limit. It decodes each window once, without the retries of `WhisperModel.transcribe`. Whisper
-  writes at most 224 tokens per window, and 30 seconds of Thai can need more. The Thai models write
-  no time marks; the other models run with `without_timestamps=False`, so their Lines break at
-  sentences. It computes the features one window at a time, so a long recording needs much less
-  memory than with `WhisperModel.transcribe`.
-- When the graphics card runs out of memory, `WhisperEngine` reads the audio again one window at a
-  time, passes over what it already gave, and keeps one window until the engine is loaded again.
-  Another CUDA failure switches to the processor.
-- Both model kinds get the vocabulary as `hotwords` only: with `initial_prompt` too, a window's
-  prompt holds it twice, and a general model then stops with an error on a long list. A Thai model
-  gets only the whole terms at the start of the list that fit in its `vocabulary_max` characters
+- Decode options are the `DECODE` constant. The Thai models go through faster-whisper's
+  `BatchedInferencePipeline` with `batch_size=1` and `chunk_length=15`; other models use
+  `WhisperModel.transcribe`. Whisper writes at most 224 tokens per window, and 30 seconds of Thai
+  can need more. The Thai models write no time marks, so the plain reader can end a window inside a
+  word. The batched pipeline ends a window at a pause where there is one, and cuts speech without a
+  pause at the 15 s limit. It decodes each window once, without the retries of the plain reader.
+  Both readers get the vocabulary as `hotwords` only: with `initial_prompt` too, a window's prompt
+  holds it twice, and a general model then stops with an error on a long list. A Thai model gets
+  only the whole terms at the start of the list that fit in its `vocabulary_max` characters
   (without a comma, the list is cut at that length), because a longer list garbles its text. With a
   `vocabulary_max` of 0, it gets no vocabulary. The run record keeps the full list.
+- Small with Thai selected is the exception: it goes through the pipeline with `batch_size=4`
+  (`BATCH`) and `without_timestamps=False`. When the graphics card runs out of memory,
+  `WhisperEngine` reads the audio again one window at a time, passes over what it already gave, and
+  keeps one window until the engine is loaded again.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 

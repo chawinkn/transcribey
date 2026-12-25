@@ -182,6 +182,16 @@ MODEL_FILES = (
 )  # what faster-whisper reads
 
 
+def listed_name(source):
+    """The name of the listed model that loads from source, or None for one typed into the advanced
+    box. In the Hugging Face cache, a general model's folder is named after its revision."""
+    name = Path(source).name
+    for m in MODELS:
+        if name in (m["name"], m["source"]["revision"] if "repo" not in m else None):
+            return m["name"]
+    return None
+
+
 def model_dir(data_dir, name):
     return Path(data_dir) / "models" / name
 

@@ -97,28 +97,7 @@ class ModelCatalogTest(unittest.TestCase):
         self.assertEqual(THAI_MODELS["openthai"], "iapp/OpenThai2.1-ASR-Offline-20261212")
 
 
-class FakePipeline:
-    """Stands for faster-whisper's batched pipeline: it asks the fake model."""
-
-    def __init__(self, model):
-        self.model = model
-
-    def transcribe(self, audio, **kw):
-        return self.model.transcribe(audio, **kw)
-
-
-def fake_faster_whisper():
-    library = types.ModuleType("faster_whisper")
-    library.BatchedInferencePipeline = FakePipeline
-    return mock.patch.dict(sys.modules, {"faster_whisper": library})
-
-
 class WhisperEngineTest(unittest.TestCase):
-    def setUp(self):
-        patch = fake_faster_whisper()
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def test_segments_carry_word_timings(self):
         word = type("W", (), {"start": 0.0, "end": 0.5, "word": " hi", "probability": 0.9})
         segment = type(
@@ -193,14 +172,22 @@ class WhisperEngineTest(unittest.TestCase):
         self.assertNotIn("clip_timestamps", got[-1][1])
         self.assertEqual(CLIP_PAD, 1.0)
 
-    def test_every_model_reads_windows_that_end_at_pauses(self):
+    def test_only_thai_models_read_windows_that_end_at_pauses(self):
         word = type("W", (), {"start": 0.5, "end": 1.0, "word": " hi", "probability": 0.9})
         segment = type("S", (), {"start": 0.5, "end": 1.0, "text": " hi", "words": [word]})
-        calls = []
+        plain, batched = [], []
 
         class Model:
             def transcribe(self, audio, **kw):
-                calls.append(kw)
+                plain.append(kw)
+                return iter([segment]), type("Info", (), {"language": "th"})
+
+        class Pipeline:
+            def __init__(self, model):
+                self.model = model
+
+            def transcribe(self, audio, **kw):
+                batched.append((self.model, kw))
                 return iter([segment]), type("Info", (), {"language": "th"})
 
         class Engine(WhisperEngine):
@@ -209,77 +196,129 @@ class WhisperEngineTest(unittest.TestCase):
             def _load(self, prefer_cpu):
                 self._model, self.device = Model(), "cpu"
 
-        thai = Engine("/data/models/openthai", True, lambda **kw: None)
-        segs = list(thai.transcribe("a.wav", "th", "names", (10, 20))[1])
-        general = Engine("m", True, lambda **kw: None)
-        general.transcribe("a.wav", "th", "names")
+        library = types.ModuleType("faster_whisper")
+        library.BatchedInferencePipeline = Pipeline
+        with mock.patch.dict(sys.modules, {"faster_whisper": library}):
+            thai = Engine("/data/models/openthai", True, lambda **kw: None)
+            segs = list(thai.transcribe("a.wav", "th", "names", (10, 20))[1])
+            general = Engine("m", True, lambda **kw: None)
+            general.transcribe("a.wav", "th", "names")
 
-        limit = MODEL_INFO["openthai"]["vocabulary_max"]
-        terms = [f"term-{i:04}" for i in range(30)]
-        # n terms of 9 characters and their separators take 11n - 2 characters
-        long, fits = ", ".join(terms), ", ".join(terms[: (limit + 2) // 11])
-        exact = "a" * (limit - 6) + ", bbbb"
-        for prompt in (long, fits, exact, exact + ", cccc", "x" * (limit + 50)):
-            thai.transcribe("a.wav", "th", prompt)
-        general.transcribe("a.wav", "th", long)
-        Engine("/data/models/typhoon", True, lambda **kw: None).transcribe("a.wav", "th", "term-a")
+            limit = MODEL_INFO["openthai"]["vocabulary_max"]
+            terms = [f"term-{i:04}" for i in range(30)]
+            # n terms of 9 characters and their separators take 11n - 2 characters
+            long, fits = ", ".join(terms), ", ".join(terms[: (limit + 2) // 11])
+            exact = "a" * (limit - 6) + ", bbbb"
+            for prompt in (long, fits, exact, exact + ", cccc", "x" * (limit + 50)):
+                thai.transcribe("a.wav", "th", prompt)
+            general.transcribe("a.wav", "th", long)
+            Engine("/data/models/typhoon", True, lambda **kw: None).transcribe(
+                "a.wav", "th", "term-a"
+            )
 
+        self.assertEqual((len(batched), len(plain)), (7, 2))
         self.assertEqual(
-            [got["hotwords"] for got in calls[2:]],
-            [fits, fits, exact, exact, "x" * limit, long, None],
+            [got["hotwords"] for _, got in batched[1:]],
+            [fits, fits, exact, exact, "x" * limit, None],
         )
-        for got in calls[:2]:
+        self.assertEqual(plain[1]["hotwords"], long)
+        model, kw = batched[0]
+        self.assertIs(model, thai._model)
+        self.assertEqual(
+            {k: kw[k] for k in ("batch_size", "chunk_length")},
+            {"batch_size": 1, "chunk_length": 15},
+        )
+        for got in (kw, plain[0]):
             self.assertEqual({k: got[k] for k in DECODE}, DECODE)
             self.assertEqual((got["language"], got["hotwords"]), ("th", "names"))
-            self.assertEqual((got["batch_size"], got["chunk_length"]), (1, 15))
             self.assertNotIn("initial_prompt", got)
-        self.assertNotIn("without_timestamps", calls[0])  # the Thai models write no time marks
-        self.assertIs(calls[1]["without_timestamps"], False)
+        self.assertNotIn("chunk_length", plain[0])
+        self.assertNotIn("batch_size", plain[0])
         self.assertEqual((segs[0]["start"], segs[0]["words"][0]["end"]), (9.5, 10.0))
 
-    def _graphics_engine(self, error, notes):
-        """An engine on a fake graphics card that fails with error when it reads several windows."""
-        calls = []
+    def _batched_engine(self, model, device, calls, error=None):
+        """An engine on model that records how it reads. With error, a read of several windows
+        fails after two segments."""
 
         def segment(start):
             return type("S", (), {"start": start, "end": start + 1, "text": f"w{start}"})
 
         class Model:
             def transcribe(self, audio, **kw):
-                calls.append(kw)
+                calls.append(("plain", kw))
+                return iter([segment(0.0)]), type("Info", (), {"language": "th"})
+
+        class Pipeline:
+            def __init__(self, model):
+                pass
+
+            def transcribe(self, audio, **kw):
+                calls.append(("batched", kw))
 
                 def gen():
                     yield segment(0.0)
                     yield segment(1.0)
-                    if kw["batch_size"] > 1:
+                    if error and kw["batch_size"] > 1:
                         raise RuntimeError(error)
                     yield segment(2.0)
 
-                return gen(), type("Info", (), {"language": "en"})
+                return gen(), type("Info", (), {"language": "th"})
 
         class Engine(WhisperEngine):
             load_audio = staticmethod(lambda path: [0.0] * 16000 * 100)
 
             def _load(self, prefer_cpu):
-                self._model, self.device = Model(), "cuda"
+                self._model, self.device = Model(), device
 
-        return Engine("m", False, lambda **kw: notes.append(kw)), calls
+        library = types.ModuleType("faster_whisper")
+        library.BatchedInferencePipeline = Pipeline
+        patch = mock.patch.dict(sys.modules, {"faster_whisper": library})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.notes = []
+        return Engine(model, device == "cpu", lambda **kw: self.notes.append(kw))
+
+    def test_only_small_with_thai_reads_several_windows_at_once(self):
+        cached = MODEL_INFO["small"]["source"]["revision"]
+        for model, language, batched in (
+            ("/data/models/small", "th", True),
+            (f"/cache/snapshots/{cached}", "th", True),
+            ("small", "th", True),
+            ("/data/models/small", "en", False),
+            ("/data/models/small", "", False),
+            ("large-v3", "th", False),
+            ("someone/custom-model", "th", False),
+        ):
+            for device in ("cpu", "cuda"):
+                with self.subTest(model=model, language=language, device=device):
+                    calls = []
+                    engine = self._batched_engine(model, device, calls)
+                    list(engine.transcribe("a.wav", language, "names")[1])
+                    reader, got = calls[0]
+                    self.assertEqual(reader, "batched" if batched else "plain")
+                    self.assertEqual({k: got[k] for k in DECODE}, DECODE)
+                    self.assertEqual(got["hotwords"], "names")
+                    expected = (4, 15, False) if batched else (None, None, None)
+                    keys = ("batch_size", "chunk_length", "without_timestamps")
+                    self.assertEqual(tuple(got.get(k) for k in keys), expected)
 
     def test_out_of_graphics_memory_goes_on_one_window_at_a_time(self):
-        notes = []
-        engine, calls = self._graphics_engine("CUDA failed with error out of memory", notes)
+        calls = []
+        engine = self._batched_engine(
+            "small", "cuda", calls, "CUDA failed with error out of memory"
+        )
         for _ in range(2):
-            segs = engine.transcribe("a.wav", None, "")[1]
+            segs = engine.transcribe("a.wav", "th", "")[1]
             self.assertEqual([s["text"] for s in segs], ["w0.0", "w1.0", "w2.0"])
-        self.assertEqual([c["batch_size"] for c in calls], [4, 1, 1])
-        self.assertEqual(calls[1]["language"], "en")  # not detected a second time
-        self.assertIn("ran out of memory", notes[0]["note"])
-        self.assertEqual(len(notes), 1)
+        self.assertEqual([kw["batch_size"] for _, kw in calls], [4, 1, 1])
+        self.assertIn("ran out of memory", self.notes[0]["note"])
+        self.assertEqual(len(self.notes), 1)
 
     def test_another_graphics_error_is_not_retried(self):
-        engine, calls = self._graphics_engine("CUDA failed with error unknown", [])
+        calls = []
+        engine = self._batched_engine("small", "cuda", calls, "CUDA failed with error unknown")
         with self.assertRaisesRegex(RuntimeError, "unknown"):
-            list(engine.transcribe("a.wav", "en", "")[1])
+            list(engine.transcribe("a.wav", "th", "")[1])
         self.assertEqual(len(calls), 1)
 
     def test_voice_lists_seconds_with_voice(self):

@@ -69,8 +69,8 @@ DECODE = dict(
 LINE_GAP, LINE_MAX = 0.6, 15.0
 WINDOW = 15
 
-# Windows decoded at once. 4 fits a card with 6 GB; batching saves little on the processor.
-BATCH = {"cuda": 4, "cpu": 4}
+# Windows decoded at once. 4 fits a card with 6 GB, and a computer with 8 GB of memory.
+BATCH = 4
 
 # PONYTAIL: the part is cut out of the audio, not given as clip_timestamps, because
 # faster-whisper ignores vad_filter when clip_timestamps is set, and VAD is what keeps silence
@@ -297,18 +297,18 @@ def _leading_terms(vocabulary, limit):
 def _batched_segments(reader, audio, options, batch, segments, on_smaller):
     """The segments of a batched read. When the graphics card runs out of memory, read again one
     window at a time and pass over what was already given."""
-    done = 0.0
+    done, again = 0.0, False
     while True:
         try:
             for s in segments:
-                if s.start >= done - 0.01:
-                    done = s.end
+                if not again or (s.start + s.end) / 2 > done:
+                    done = max(done, s.end)
                     yield s
             return
         except RuntimeError as e:
             if batch == 1 or "out of memory" not in str(e):
                 raise
-            batch = 1
+            batch, again = 1, True
             on_smaller()
             segments = reader.transcribe(audio, batch_size=batch, **options)[0]
 
@@ -402,27 +402,31 @@ class WhisperEngine:
         if clip:
             lo = max(0.0, clip[0] - CLIP_PAD)
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
-        # Every model reads through the batched pipeline, in windows that end at a pause where
-        # there is one. Whisper writes at most 224 tokens per window, and 30 s of Thai can need
-        # more. The Thai models write no time marks; the others do, so their Lines break at
-        # sentences. The vocabulary goes into hotwords only: with initial_prompt too, a window's
-        # prompt holds it twice.
-        from faster_whisper import BatchedInferencePipeline
-
-        options = dict(chunk_length=WINDOW, **DECODE)
-        name = Path(self.model_name).name
+        # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more. The Thai
+        # models write no time marks, so the plain reader can end a window inside a word; the
+        # batched one ends it at a pause where there is one. Small with Thai selected uses it too,
+        # several windows at once, because that was much faster; it writes time marks, so its Lines
+        # still break at sentences. The vocabulary goes into hotwords only: with initial_prompt
+        # too, a window's prompt holds it twice.
+        reader, reader_options, batch = self._model, {}, 1
+        name = models.listed_name(self.model_name)
         if name in models.THAI_MODELS:
             prompt = _leading_terms(prompt, models.MODEL_INFO[name]["vocabulary_max"])
-        else:
-            options["without_timestamps"] = False
-        options.update(language=language or None, hotwords=prompt or None)
-        reader = BatchedInferencePipeline(self._model)
-        batch = 1 if self._one_window else BATCH[self.device]
-        segments, info = reader.transcribe(audio, batch_size=batch, **options)
-        options["language"] = getattr(info, "language", None) or options["language"]
-        segments = _batched_segments(
-            reader, audio, options, batch, segments, self._use_one_window
-        )
+            reader_options = dict(batch_size=1, chunk_length=WINDOW)
+        elif (name, language) == ("small", "th"):
+            batch = 1 if self._one_window else BATCH
+            reader_options = dict(batch_size=batch, chunk_length=WINDOW, without_timestamps=False)
+        if reader_options:
+            from faster_whisper import BatchedInferencePipeline
+
+            reader = BatchedInferencePipeline(self._model)
+        options = dict(language=language or None, hotwords=prompt or None, **reader_options)
+        segments, info = reader.transcribe(audio, **options, **DECODE)
+        if batch > 1:
+            del options["batch_size"]
+            segments = _batched_segments(
+                reader, audio, {**options, **DECODE}, batch, segments, self._use_one_window
+            )
         self.language = getattr(info, "language", "")
         return total, (
             {
