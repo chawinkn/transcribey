@@ -12,12 +12,21 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeEngine, upload, wav
+from helpers import FakeEngine, hold_open, upload, wav
 from test_convert import tiny_whisper
 from test_diarize import archive
 from test_fetch import FileServer
 
-from transcribey import diarize, fetch, install_diarizer, installs, models, transcribe
+from transcribey import (
+    diarize,
+    fetch,
+    install_diarizer,
+    installs,
+    models,
+    nvidia,
+    project,
+    transcribe,
+)
 from transcribey.project import Project
 
 FILES = {"model.bin": b"m" * 5000, "config.json": b"c", "vocabulary.txt": b"v"}
@@ -435,6 +444,47 @@ class RemoveTest(Base):
         (self.data / "models").symlink_to(outside)
         self.assertEqual(self.installs.remove("small"), "This model cannot be deleted")
         self.assertTrue((outside / "small").is_dir())
+
+
+class NvidiaBesideProjectTest(Base):
+    def setUp(self):
+        super().setUp()
+        dlls = {"cublas64_12.dll": b"b" * 30, "cublasLt64_12.dll": b"l" * 40}
+        patch(self, nvidia, "FILES", {n: (f"pkg/{n}", len(d)) for n, d in dlls.items()})
+        patch(self, project, "DELETE_WAIT", 0.2)
+        nvidia.folder(self.data).mkdir()
+        for name, content in dlls.items():
+            (nvidia.folder(self.data) / name).write_bytes(content)
+        upload(self.project, "a.wav", wav())
+        self.audio = next((self.data / "audio").iterdir())
+        self.later = self.data / "delete-later.json"
+
+    def start_over_with_the_audio_held(self):
+        with hold_open({self.audio.name}):
+            self.project.reset()
+        self.assertTrue(self.later.exists())
+
+    def test_start_over_keeps_the_nvidia_files_and_an_installed_model(self):
+        self.write()
+        self.assertIsNone(self.project.reset())
+        self.assertEqual(self.project.state()["recordings"], [])
+        self.assertTrue(nvidia.installed(self.data))
+        self.assertEqual(models.model_state(self.data, "small"), "installed")
+
+    def test_deleting_the_nvidia_files_leaves_a_waiting_audio_copy(self):
+        self.start_over_with_the_audio_held()
+        noted = self.later.read_bytes()
+        self.assertIsNone(self.installs.remove("nvidia"))
+        self.assertFalse(nvidia.folder(self.data).exists())
+        self.assertEqual(self.audio.read_bytes(), wav())
+        self.assertEqual(self.later.read_bytes(), noted)
+
+    def test_the_next_start_deletes_a_waiting_audio_copy_and_keeps_the_nvidia_files(self):
+        self.start_over_with_the_audio_held()
+        Project(self.data)
+        self.assertFalse(self.audio.exists())
+        self.assertFalse(self.later.exists())
+        self.assertTrue(nvidia.installed(self.data))
 
 
 @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")

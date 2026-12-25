@@ -51,6 +51,7 @@ SCALES = (100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
 WM_CLOSE, WM_COMMAND, IDYES, IDNO = 0x10, 0x111, 6, 7
 WM_SYSCOMMAND, SC_CLOSE = 0x112, 0xF060
 EM_SETSEL, EM_REPLACESEL = 0xB1, 0xC2
+WM_GETTEXT = 0x0D
 WM_QUERYENDSESSION, WM_ENDSESSION, SMTO_ABORTIFHUNG = 0x11, 0x16, 0x2
 DEVTOOLS, DEBUG = "http://127.0.0.1:9222/json", "--remote-debugging-port=9222"
 POLICY = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
@@ -329,28 +330,120 @@ def ask_log_off(main):
         fail("the transcription ended before the log-off")
 
 
-def close_unsaved(app):
+def type_in_first_line(word):
+    typed = page(
+        '(() => { const t = document.querySelector("#list textarea"); '
+        f"t.value += {json.dumps(' ' + word)}; "
+        't.dispatchEvent(new Event("input")); return true; })()'
+    )
+    if not typed:
+        fail("there is no line to edit")
+
+
+def window_rect(hwnd):
+    rect = wintypes.RECT()
+    ctypes.windll.user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect))
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def ask_unsaved(main):
+    send(main, WM_CLOSE)
+    return wait("question about unsaved edits", 30, dialogs)[0]
+
+
+def close_unsaved(app, log_off=False):
     """A read-only project file makes every save fail, and the app then asks before it closes."""
     project = DATA / "project.json"
     os.chmod(project, stat.S_IREAD)
     try:
-        page(
-            '(() => { const t = document.querySelector("#list textarea"); t.value += " x"; '
-            't.dispatchEvent(new Event("input")); })()'
-        )
+        type_in_first_line("x")
         failed = 'document.querySelector("#saveState").dataset.state === "error"'
         wait("failed save", 30, lambda: page(failed))
         main = app_windows()[0]
-        for answer in (IDNO, IDYES):
-            send(main, WM_CLOSE)
-            question = wait("question about unsaved edits", 30, dialogs)[0]
-            send(question, WM_COMMAND, answer)
-            wait("closed question", 30, lambda: not dialogs())
-            if answer == IDNO:
-                stays_open(app, "answering No")
-        wait("end of every Transcribey.exe", 60, lambda: ended(app))
+        before = window_rect(main)
+        send(ask_unsaved(main), WM_COMMAND, IDNO)
+        wait("closed question", 30, lambda: not dialogs())
+        stays_open(app, "answering No")
+        if window_rect(main) != before:
+            fail(f"the window moved from {before} to {window_rect(main)}")
+        question = ask_unsaved(main)
+        if log_off:
+            answer = ask_window(main, WM_QUERYENDSESSION)
+            if not all(answer):
+                fail(f"the app held up the log-off: answered and result {answer}, {windows()}")
+            ask_window(main, WM_ENDSESSION, 1)  # the app may end before it answers
+        else:
+            send(question, WM_COMMAND, IDYES)
+
+        def check():
+            if set(dialogs()) - {question}:
+                fail("a second question appeared")
+            return ended(app)
+
+        wait("end of every Transcribey.exe", 60, check)
     finally:
         os.chmod(project, stat.S_IREAD | stat.S_IWRITE)
+
+
+def reopen_at_once(app):
+    """Start the app again while the closed copy is still saving."""
+    word = "marmalade"
+    type_in_first_line(word)
+    send(app_windows()[0], WM_CLOSE)
+    new, _ = start()
+    # the hidden page of the old copy answers until that copy ends
+    wait("end of the old copy", 60, lambda: app.poll() is not None)
+    wait("usable window of the new copy", 90, usable)
+    wait("window of the new copy", 30, app_windows)
+    if new.poll() is not None or len(app_windows()) != 1 or dialogs():
+        fail(f"expected one window of the new copy, exit {new.poll()}, saw {windows()}")
+    lines = api("/api/state")["lines"]
+    if not any(word in line["text"] for line in lines):
+        fail(f"the edit made just before closing is lost: {[line['text'] for line in lines]}")
+    close(new)
+
+
+def window_text(hwnd):
+    text = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.user32.SendMessageW(wintypes.HWND(hwnd), WM_GETTEXT, len(text), text)
+    return text.value
+
+
+def box_text(box):
+    """The text of a message box."""
+    user32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        kind = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(wintypes.HWND(hwnd), kind, 256)
+        if kind.value == "Static":
+            found.append(window_text(hwnd))
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(box), each, 0)
+    return " ".join(found)
+
+
+def folder_in_use():
+    """Another program holds the lock of the data folder."""
+    import msvcrt
+
+    fd = os.open(DATA / "transcribey.lock", os.O_RDWR | os.O_CREAT)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        try:
+            app = subprocess.Popen([str(EXE)], creationflags=subprocess.DETACHED_PROCESS)
+            box = wait("message about the data folder", 60, dialogs)[0]
+            text = box_text(box)
+            if "already using" not in text or app_windows():
+                fail(f"expected only a message about the folder, saw {text!r}, {windows()}")
+            send(box, WM_CLOSE)
+            wait("end of every Transcribey.exe", 60, lambda: ended(app))
+        finally:
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
 
 
 def screenshot(path):
@@ -407,19 +500,22 @@ def finished():
     return True
 
 
+def put_nvidia_files():
+    shutil.copytree(Path(os.environ["NVIDIA_FILES"], "nvidia"), DATA / "nvidia")
+    if api("/api/state")["env"]["nvidia"]["state"] != "installed":
+        fail("the app does not see the NVIDIA files")
+
+
 def nvidia_files(rid):
     """With the files of check_nvidia.py in place, the engine's process loads them, and the app
     can still delete them. NVIDIA_FILES names the data folder that holds them."""
-    source = os.environ.get("NVIDIA_FILES")
-    if not source:
+    if not os.environ.get("NVIDIA_FILES"):
         return
     step("NVIDIA files")
     offer = api("/api/state")["env"]["nvidia"]["state"]
     if offer:
         fail(f"a computer without a card is offered the NVIDIA files: {offer!r}")
-    shutil.copytree(Path(source, "nvidia"), DATA / "nvidia")
-    if api("/api/state")["env"]["nvidia"]["state"] != "installed":
-        fail("the app does not see the NVIDIA files")
+    put_nvidia_files()
     transcribe(rid)
     wait("finished transcription", 600, finished)
     held = run(["tasklist", "/m", "cublas64_12.dll"], 60).stdout
@@ -608,20 +704,57 @@ def install(setup, tmp):
         fail("setup did not install for the current user only")
 
 
+def start_over(speech):
+    """Start over while another program holds an audio copy open."""
+    app, _ = start()
+    nvidia = bool(os.environ.get("NVIDIA_FILES"))
+    if nvidia:
+        put_nvidia_files()
+    held = api("/api/state")["recordings"][0]["file"]
+    later = DATA / "delete-later.json"
+    with open(DATA / "audio" / held, "rb"):  # Windows then refuses to delete it
+        reply = api("/api/reset", {})
+        if "left" not in reply or not later.is_file() or held not in json.loads(later.read_bytes()):
+            fail(f"the held audio copy {held} is not noted for later: {reply}")
+        state = api("/api/state")
+        if state["recordings"]:
+            fail(f"recordings are left: {state['recordings']}")
+        if nvidia and state["env"]["nvidia"]["state"] != "installed":
+            fail(f"the NVIDIA files are gone: {state['env']['nvidia']}")
+        small = next(m for m in state["env"]["models"] if m["name"] == "small")
+        if small["state"] != "installed":
+            fail(f"the model did not stay: {small}")
+    upload(speech)
+    new = api("/api/state")["recordings"][0]["file"]
+    if new == held:
+        fail(f"the new audio copy took the name of the held one: {held}")
+    close(app)
+
+
+def data_files():
+    """(size, modification time) of each file in the data folder, but the browser's cache."""
+    found = {}
+    for path in DATA.rglob("*"):
+        name = path.relative_to(DATA)
+        if name.parts[0] != "window" and path.is_file():
+            info = path.stat()
+            found[name.as_posix()] = info.st_size, info.st_mtime_ns
+    return found
+
+
 def uninstall():
     step("uninstall")
-    project = DATA / "project.json"
-    audio = {path: path.read_bytes() for path in (DATA / "audio").iterdir()}
-    if not audio or not all(audio.values()):
-        fail(f"no uploaded audio to keep: {list(audio)}")
+    before = data_files()
+    if "project.json" not in before or not any(name.startswith("audio/") for name in before):
+        fail(f"no project and audio to keep: {sorted(before)}")
+    print(f"data folder: {', '.join(sorted(p.name for p in DATA.iterdir()))}", flush=True)
     run([str(PROGRAM / "unins000.exe"), *SILENT], 300)
     wait("removal of the program folder", 120, lambda: not PROGRAM.exists())
     wait("removal of the shortcut", 30, lambda: not SHORTCUT.exists())
-    if not project.is_file():
-        fail(f"{project} is gone")
-    for path, content in audio.items():
-        if not path.is_file() or path.read_bytes() != content:
-            fail(f"{path} is gone or changed")
+    after = data_files()
+    changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+    if changed:
+        fail(f"uninstalling changed the data folder: {', '.join(changed)}")
 
 
 def test_conversion(setup, tmp):
@@ -764,10 +897,22 @@ def test(setup, tmp, shot, percent):
     close(app)
     restore_screen(percent)
 
+    step("close and open again at once")
+    app, _ = start()
+    reopen_at_once(app)
+
+    step("data folder in use by another program")
+    folder_in_use()
+
     step("close with an unsaved edit")
     app, seconds = start()
     times.append(seconds)
     close_unsaved(app)
+
+    step("log off with an unsaved edit")
+    app, seconds = start()
+    times.append(seconds)
+    close_unsaved(app, log_off=True)
 
     step("log off while a transcription runs")
     app, seconds = start()
@@ -787,6 +932,9 @@ def test(setup, tmp, shot, percent):
         f"{', '.join(f'{t:.2f}' for t in times)}; median {statistics.median(times):.2f}",
         flush=True,
     )
+
+    step("start over with everything in place")
+    start_over(speech)
 
     uninstall()
 
