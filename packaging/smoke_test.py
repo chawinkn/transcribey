@@ -8,6 +8,7 @@ Windows settings."""
 
 import base64
 import ctypes
+import http.client
 import json
 import os
 import shutil
@@ -77,7 +78,7 @@ def wait(what, seconds, check, pause=0.5):
     while time.time() < end:
         try:
             seen = check()
-        except OSError as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:  # also a cut-off reply
             seen = None
             error = e
         else:

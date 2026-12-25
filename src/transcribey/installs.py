@@ -147,8 +147,8 @@ class Installs:
         return self._items.get(name, {}).get("phase") in ACTIVE
 
     def _clean(self):
-        """Remove what a killed download or delete left behind. Another copy of the app may share
-        the folder, so what it still writes to stays."""
+        """Remove what a killed download or delete left behind. On a drive without locks, another
+        copy of the app may share the folder, so what it still writes to stays."""
         parts = (self.data / "models").glob(PART + "*")
         others = (p for n in (DIARIZER, NVIDIA) for p in self.data.glob(f"{PART}{n}-*"))
         for left in [*parts, *others]:
