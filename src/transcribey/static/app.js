@@ -134,6 +134,14 @@
         ),
       );
     else if (e.cuda > 0) $("#gpuHint").textContent = "NVIDIA graphics card found. Much faster.";
+    else if (e.packaged)
+      b.append(
+        el(
+          "div",
+          { class: "box warn" },
+          "This app uses the processor for now, even if your computer has an NVIDIA graphics card. That is much slower: try a short recording first and choose Whisper Small.",
+        ),
+      );
     else
       b.append(
         el(

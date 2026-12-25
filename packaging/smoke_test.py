@@ -171,13 +171,18 @@ def evaluate(url, expression):
                 return answer["result"]["result"].get("value")
 
 
-def usable():
-    """Whether the window's page has drawn its data."""
+def page(expression):
+    """The value of a JavaScript expression in the app's page, or None without a page."""
     with web.open(DEVTOOLS, timeout=5) as reply:
         pages = json.load(reply)
-    for page in pages:
-        if page["url"].startswith(URL) and page["title"] == "Transcribey":
-            return evaluate(page["webSocketDebuggerUrl"], USABLE)
+    for found in pages:
+        if found["url"].startswith(URL) and found["title"] == "Transcribey":
+            return evaluate(found["webSocketDebuggerUrl"], expression)
+
+
+def usable():
+    """Whether the window's page has drawn its data."""
+    return page(USABLE)
 
 
 def allow_debugging(allow):
@@ -282,12 +287,20 @@ def test(setup, tmp, shot):
     subsystem = struct.unpack_from("<H", program, header + 92)[0]
     if subsystem != 2:
         fail(f"{EXE.name} is not a GUI program: subsystem {subsystem}")
+    lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    mode = [s for s in lines if "user privileges" in s.lower() or "install mode" in s.lower()]
+    print("\n".join(mode), flush=True)
+    if not any("Administrative install mode: No" in s for s in mode):
+        fail("setup did not install for the current user only")
 
     step("first start: the window shows the page")
     app, first = start()
     state = api("/api/state")
     if not state["env"]["engine"]:
         fail(f"the speech engine does not load: {state['env']}")
+    note = page('document.querySelector("#envBox").textContent') or ""
+    if "pip install" in note or "This app uses the processor" not in note:
+        fail(f"wrong note about the graphics card: {note!r}")
     ctypes.windll.user32.SetForegroundWindow(wintypes.HWND(app_windows()[0]))
     time.sleep(1)  # the screen is painted a moment after the page is drawn
     screenshot(shot)

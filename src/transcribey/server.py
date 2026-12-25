@@ -169,6 +169,7 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": self.job.engine_cls.available(),
                     "cuda": transcribe.cuda_count(),
                     "py": sys.version.split()[0],
+                    "packaged": getattr(sys, "frozen", False),
                     "models": models.model_catalog(self.project.dir),
                     "diarizer": {
                         "state": diarize.diarizer_state(self.project.dir),

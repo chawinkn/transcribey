@@ -225,7 +225,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
   `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
   reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
-  `speakers`, `lines`, `separate` and `env`, where `env.diarizer` is `{state, size}`.
+  `speakers`, `lines`, `separate` and `env`, where `env.diarizer` is `{state, size}`
+  and `env.packaged` is true in the packaged app.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
   answer 400 with the reason. `make_server()` creates `Installs` after it takes the port, so a

@@ -178,6 +178,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.post("/api/install/remove", {"name": "typhoon"}), (200, {"ok": True}))
         self.assertFalse(folder.exists())
 
+    def test_state_says_whether_the_app_is_packaged(self):
+        self.assertIs(self.state()["env"]["packaged"], False)
+        with mock.patch.object(sys, "frozen", True, create=True):
+            self.assertIs(self.state()["env"]["packaged"], True)
+
     def test_recording_and_speaker_routes(self):
         p = self.srv.project
         upload(p, "a.wav", wav()), upload(p, "b.wav", wav())
