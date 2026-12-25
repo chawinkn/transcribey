@@ -861,6 +861,7 @@ class OneCopyTest(unittest.TestCase):
         self.assertEqual(second.returncode, 1)
         self.assertIn("already using", second.stderr)
         self.assertIn("close it", second.stderr)
+        self.assertIn("--data", second.stderr)
 
     def test_a_start_removes_what_an_interrupted_upload_left(self):
         mine = ["transcribey-upload-x.tmp.zip", "transcribey-upload-y/0.wav"]

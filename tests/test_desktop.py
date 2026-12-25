@@ -1,3 +1,4 @@
+import errno
 import io
 import os
 import socket
@@ -14,7 +15,7 @@ from unittest import mock
 
 from helpers import FakeEngine
 
-from transcribey import desktop, transcribe
+from transcribey import desktop, project, transcribe
 from transcribey.project import FolderInUse, Project
 
 
@@ -112,6 +113,40 @@ class FolderInUseTest(unittest.TestCase):
                 desktop.run(webview, Path("data"))
         message.assert_called_once_with(str(error), 0)
         webview.create_window.assert_not_called()
+
+    def run_with_the_real_lock(self, data):
+        """(the text of the one message, the webview). helpers replaces the lock on Windows."""
+        webview = mock.MagicMock()
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch.object(project, "lock_folder", project._FolderLock),
+            mock.patch.object(desktop, "_message") as message,
+        ):
+            desktop.run(webview, data)
+        message.assert_called_once()
+        return message.call_args.args[0], webview
+
+    def test_a_file_that_cannot_be_opened_gives_a_message_that_names_it_and_no_window(self):
+        for name in ("project.json", "transcribey.lock"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / name).mkdir()  # opening it raises OSError
+                text, webview = self.run_with_the_real_lock(Path(tmp))
+                self.assertIn(f"can't open {Path(tmp) / name} (", text)
+                self.assertIn("The file was not changed.", text)
+                webview.create_window.assert_not_called()
+                self.assertTrue((Path(tmp) / name).is_dir())
+                self.assertEqual(list(Path(tmp).glob("project.broken-*")), [])
+
+    def test_the_message_about_a_folder_in_use_names_no_command_line_option(self):
+        busy = OSError(errno.EACCES, "locked")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(project, "_lock_file", side_effect=busy),
+            mock.patch.object(project, "LOCK_WAIT", 0),
+        ):
+            text, _ = self.run_with_the_real_lock(Path(tmp))
+        self.assertIn("already using", text)
+        self.assertNotIn("--data", text)
 
 
 class CloseTest(unittest.TestCase):

@@ -333,7 +333,7 @@ class _FolderLock:
                     os.close(fd)
                     raise FolderInUse(
                         f"Another Transcribey is already using {folder}. Use that one, or close it "
-                        "and start again. To run two at once, give each its own folder with --data."
+                        "and start again."
                     ) from None
                 time.sleep(0.1)
         weakref.finalize(self, os.close, fd)

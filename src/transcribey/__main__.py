@@ -56,7 +56,7 @@ def main():
     try:
         proj = Project(data)
     except FolderInUse as e:
-        sys.exit(str(e))
+        sys.exit(f"{e} To run two at once, give each its own folder with --data.")
     except OSError as e:
         sys.exit(
             f"Could not open the data folder {data} ({e}). "

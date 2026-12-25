@@ -78,8 +78,9 @@ def _show_other():
     hwnd = user32.FindWindowExW(None, None, None, TITLE)
     while hwnd:
         user32.GetClassNameW(hwnd, kind, 256)
-        # a folder window or a message box can have the same title
-        if kind.value.startswith("WindowsForms") and user32.IsWindowVisible(hwnd):
+        # a folder window can have the same title; a message box with it is the app's own
+        ours = kind.value.startswith("WindowsForms") or kind.value == "#32770"
+        if ours and user32.IsWindowVisible(hwnd):
             if user32.IsIconic(hwnd):  # restoring a maximized window would shrink it
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
             user32.SetForegroundWindow(hwnd)
@@ -208,6 +209,15 @@ def run(webview, data):
         project = Project(data)
     except FolderInUse as e:  # a copy that is not this app, which the mutex cannot see
         _message(str(e), 0)
+        return
+    except OSError as e:
+        _message(
+            f"Transcribey can't open {e.filename or data} ({e.strerror or e}). Another program "
+            "may be using it, or you may not have permission to change it. Close other programs "
+            "or check the file's permissions, and then open Transcribey again. The file was not "
+            "changed.",
+            0,
+        )
         return
     job = transcribe.Job(project)
     httpd = listen(project, job)
