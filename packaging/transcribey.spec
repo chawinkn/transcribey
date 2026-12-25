@@ -13,7 +13,10 @@ a = Analysis(
     + collect_data_files("faster_whisper"),
     binaries=collect_dynamic_libs("ctranslate2"),
     hiddenimports=["ctranslate2.converters.transformers"],
+    # stands in for onnxruntime, which only ran the pause detector
+    runtime_hooks=[str(root / "packaging" / "pause_detector.py")],
     excludes=[
+        "onnxruntime",
         "torch",
         "transformers",
         "tkinter",
@@ -25,9 +28,18 @@ a = Analysis(
 )
 
 
-# CTranslate2 loads cuDNN only for a graphics card, which the app does not use
+def unused(name):
+    """CTranslate2 loads cuDNN only for a graphics card, which the app does not use. The others
+    are for Android and for a 32-bit process. pywebview's WebView2Loader.dll files for other
+    processors stay: it does not start without their folders."""
+    path = Path(name).as_posix().lower()
+    return path.rpartition("/")[2].startswith("cudnn") or path.endswith(
+        ("pywebview-android.jar", "clr_loader/ffi/dlls/x86/clrloader.dll")
+    )
+
+
 for toc in (a.binaries, a.datas):
-    toc[:] = [entry for entry in toc if not Path(entry[0]).name.lower().startswith("cudnn")]
+    toc[:] = [entry for entry in toc if not unused(entry[0])]
 
 
 def licenses():

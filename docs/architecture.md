@@ -10,14 +10,18 @@ Dependencies: stdlib only, plus `faster-whisper` (which pulls in `av` and `numpy
 
 Import direction: `project` <- `diarize` <- `transcribe` <- `server` <- `__main__` and `desktop`, no
 cycles.
-`models` and `fetch` import no other module of the package. `transcribe` also imports `models`;
+`models`, `fetch` and `nvidia` import no other module of the package. `transcribe` also imports
+`models` and `nvidia`;
 `install_diarizer` imports `diarize` and `fetch`; `installs` imports `diarize`, `fetch`,
-`install_diarizer` and `models`; `server` also imports `installs`, `models` and `diarize`; `desktop`
+`install_diarizer`, `models` and `nvidia`; `server` also imports `installs`, `models`, `nvidia` and
+`diarize`; `desktop`
 also imports `installs` and `convert_weights`. All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
 `Job(proj)` and `server.make_server(host, port, proj, job)`. Tests are one file per module in
-`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`),
+`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`,
+and `test_page.py` for `app.js`, which drives headless Chrome through `page.js` and is skipped
+outside CI without Node and Chrome),
 with the shared helpers and fake engines in `tests/helpers.py`. Dependencies,
 entry point and ruff settings are in `pyproject.toml`.
 
@@ -35,7 +39,7 @@ RLock; callers never see the lock or the dict.
 - `separate` (Separate conversations) changes only what is read. Lines come in the order of their
   Recordings instead of by time, and `export()` returns a `.zip` with one file per Recording when at
   least two have Lines.
-- Every mutation locks and saves itself to `project.json` (tmp file + `os.replace`): `add_upload`,
+- Every mutation locks and saves itself to `project.json` (tmp file, `fsync`, `os.replace`): `add_upload`,
   `edit_lines`, `add_line_after`, `add_line_at`, `delete_line`, `rename_speaker`, `merge_speakers`,
   `update_recording`, `remove_recording`, `replace_lines`, `replace_stretch`, `set_speech`,
   `dismiss_missed`, `set_separate`, `reset`.
@@ -56,14 +60,33 @@ RLock; callers never see the lock or the dict.
   - `replace_stretch` swaps only the Lines whose midpoint is inside the stretch and keeps run,
     speech and dismissed.
   - Deleting a Recording's last Line clears its `run`.
-  - `reset()` removes only `project.json`, `project.v1.json`, `audio/` and leftover split audio,
-    never the data dir.
+  - `reset()` removes only `project.json`, `project.v1.json`, the audio copies of the listed
+    Recordings (and `audio/` when that leaves it empty) and leftover split audio, never the data
+    dir. `kept_audio()` names `audio/` when other files are in it, and `kept_projects()` the data
+    dir when a `project.broken-*.json` is in it; both are sent in `/api/state`, and the page's
+    confirmation says so. `reset()` also clears `notice`.
+  - `reset()` and `remove_recording()` retry a failed delete for `DELETE_WAIT` (Windows holds a
+    file that is being played). What stays is named in `<dir>/delete-later.json`, deleted at the
+    next start or delete, and returned as the folder, sent as `left` in the reply. The page lets go
+    of the player's file before it asks for either.
 - Migration: a `project.json` without `recordings` is converted in memory on open (each old speaker
   becomes a Recording with the same id and a Speaker of the same name). Before the first save, the
   original is copied to `project.v1.json`, unless that file exists.
-- Audio copies live in `<dir>/audio/<rid><ext>`. All IDs (`s…` Recording, `p…` Speaker, `l…` Line)
+- One process per data folder: `Project()` takes `lock_folder()` on `<dir>/transcribey.lock`
+  (`flock`, or `msvcrt.locking` on Windows) before it reads anything, and raises `FolderInUse`. The
+  system drops the lock when the process ends, so the file stays and is never deleted. Projects of
+  one process share the lock. A drive without locks prints a warning and opens.
+- A `project.json` that cannot be parsed is renamed to `project.broken-<time>.json`, and `notice`
+  says so (printed, and sent as `notice` in `/api/state`). JSON of the wrong shape counts as
+  unparsable (`_check_shape()`). An `OSError` while reading it goes to the
+  caller instead, so that a file that may be fine is left alone.
+- Audio copies live in `<dir>/audio/<rid><ext>`. A new Recording skips every id that already has an
+  audio file, so no upload overwrites one. All IDs (`s…` Recording, `p…` Speaker, `l…` Line)
   come from one counter, `seq`.
-- `add_upload` raises `ValueError` carrying the user-facing message.
+- `add_upload` raises `ValueError` carrying the user-facing message, also when fewer bytes than
+  `length` arrive. A `.zip` is unpacked whole before any track is added, and `_register` adds all
+  files or none. An upload's temporary files start with `transcribey-upload-`; whoever takes the
+  lock removes those that an interrupted upload left.
 - `state()` computes, and stores nothing of it (it also leaves out `turns`):
   - per Recording: `touched` (a Line reviewed, retyped against `orig`, deleted by hand or moved to
     another Speaker since the last run) and `missed` (Missed speech: `speech` minus Line coverage,
@@ -113,7 +136,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `state`, `terms` and `removable` (it has a folder in the data folder). A Thai model also has
   `vocabulary_max`, the vocabulary characters it uses.
 - `Installs(data_dir, job)` runs downloads on one worker thread; the rest wait in a queue. A name is
-  a model's, or `diarizer`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
+  a model's, `diarizer`, or `nvidia`. `add`, `cancel` and `remove` return why not, or None. `status()` gives
   `{phase, got, total, error}` per name; `phase` is `waiting`, `downloading`, `checking`,
   `converting`, `done`, `cancelled` or `error`. `close()` stops everything.
 - A download needs the free space first, writes into a `.part-` folder, and renames it into place
@@ -129,6 +152,35 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - `fetch.download(url, dest, sha256, size, on_progress, cancelled)` accepts only HTTPS, redirects
   included. It resumes a dropped connection, gives up after `RETRIES` attempts that get no further,
   checks size and checksum, and raises `OSError` or `Cancelled`.
+
+## `nvidia.py`
+
+The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` and
+`cublasLt64_12.dll` (and their license) from the pinned `nvidia-cublas-cu12` wheel on PyPI, in
+`<data>/nvidia/`. CTranslate2's Windows wheel is built without cuDNN, so cuDNN isn't needed.
+
+- `state(data_dir)` is `installed`, `missing` (the page offers the download), `driver` (the card is
+  fine, the driver is older than `MIN_DRIVER`) or `""`. Only 64-bit Windows with a card of
+  `MIN_COMPUTE` and `MIN_MEMORY` gets an offer, and a Python installation that already has the
+  files (pip or `PATH`) doesn't.
+- `card()` and `small_card()` ask `System32\nvidia-smi.exe`. Only an answer with a card is kept,
+  and after a timeout the next question waits `RETRY_SECONDS`.
+- `small_card()` is true below `LARGE_MEMORY`. The page then starts with Whisper Small and says
+  that the large models don't fit.
+- `use_data(folder)` is called by `Job`. `load()` loads both DLLs by full path in the engine's
+  process, so that CTranslate2, which asks by name, gets them and none from the `PATH`. The
+  server's process never loads them, so deletion only needs the engine's process to end.
+- `usable()` is false in the packaged app until the files are installed (and after a failed load),
+  which makes `cuda_count()` 0. Elsewhere it is always true.
+- The page gets `env.nvidia` in `/api/state`: `{state, size, disk, need, small_card, old}`, sizes in bytes.
+  `old` means an `nvidia` folder that isn't `installed`, which the page can delete. The tests are
+  `tests/test_nvidia.py` and `tests/test_nvidia_page.py` (headless Chrome, skipped without it).
+- `Installs` downloads the wheel with `fetch.download`, keeps the members in `FILES`, and renames
+  the folder into place. `add("nvidia")` is refused unless the state is `missing`.
+  `remove("nvidia")` goes through `Job.unless_busy`, which drops the idle engine first.
+- The idle engine's key includes `installed()`, so the first run after a download loads a new one.
+- `packaging/check_nvidia.py` downloads and loads the real files on Windows, without a card. It
+  also fails when `ctranslate2.dll` starts to name another NVIDIA library.
 
 ## `transcribe.py`
 
@@ -230,7 +282,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
   `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
   reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
-  `speakers`, `lines`, `separate` and `env`, where `env.diarizer` is `{state, size}`
+  `speakers`, `lines`, `separate`, `notice`, `kept_audio`, `kept_projects` and `env`, where `env.diarizer` is `{state, size}`
   and `env.packaged` is true in the packaged app.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
@@ -252,13 +304,17 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `server.py`. Each file is re-read on every request, so an edit needs only a browser reload. The
   fonts are sent with `Cache-Control: public, max-age=604800`, everything else `no-store`. No build
   step.
+- Line edits (text, reviewed, speaker, replace all) wait in `pend` until the server confirms them.
+  A failed save is retried, one request at a time; `refresh()` puts what still waits back over the
+  server's Lines, and `beforeunload` warns while anything waits.
 - The page is four steps; steps 3 and 4 stay hidden until Lines exist. The review area is one
   `details#review` ("Transcript lines"), closed by default and closed again by `showEnd()` whenever a
   job ends. Dialogs use one `<dialog>` (`ask`, `tell`), not `confirm()` or `alert()`.
 - The chosen speech model is kept in `localStorage` (`transcribey.model`). A finished download does
   not change the model in use. `app.js` polls `/api/installs` every second while a download is
   active, and reads it again when the tab becomes visible.
-- `__main__.py`: argparse, builds `Project` and `Job`, starts the server and removes leftover split
+- `__main__.py`: argparse, builds `Project` (and exits with the reason when the data folder is in
+  use or unreadable) and `Job`, starts the server and removes leftover split
   audio. `serve()` handles Ctrl+C, SIGTERM and SIGHUP (unless ignored) by cancelling a running job
   and waiting up to 5 s, then closes `Installs`; the engine child ignores SIGINT.
 
@@ -270,20 +326,47 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   the engine's process. `--convert SRC DST` only runs `convert_weights`, and exits with 1 and a
   traceback on failure, because an unhandled exception would open a dialog.
 - One copy runs at a time: a named mutex, which the installer checks as `AppMutex`. A second start
-  brings the first window to the front. While the first copy shows no window (it starts or closes),
-  the second one waits up to `WAIT_SECONDS`, takes over if the mutex comes free, and else says so.
-- It sets `CUDA_VISIBLE_DEVICES=-1`, because the package holds no NVIDIA files.
+  brings the first window, or a message box of that copy, to the front. While the first copy shows
+  neither (it starts or closes), the second one waits up to `WAIT_SECONDS`, takes over if the mutex
+  comes free, and else says so.
+- The package holds no NVIDIA files: the card is used only with the files of the data folder
+  (`nvidia.usable()`).
 - Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
   `localStorage` survives, or any free port when that is taken.
 - The window is pywebview with WebView2. Without WebView2, a message box links to its download.
+  Before it shows, `fit_to_screen()` shrinks it to the screen's working area if needed and centers
+  it there, because pywebview does neither.
 - Closing asks first while a job or a download runs. A confirmed close hides the window, takes the
   focus from the field in use so that its name saves, waits `SAVE_SECONDS` for the page to save, and
-  then destroys the window. The handler is on the form's `FormClosing`, so that a Windows shutdown
-  or log-off closes at once.
+  then destroys the window. If the page then still holds an unsaved edit (it cancels a
+  `beforeunload`), or gives no answer in `PAGE_SECONDS`, the window shows again and asks first. The
+  handler is on the form's `FormClosing`, so that a Windows shutdown or log-off closes at once, also
+  while a question is open.
+- When another process holds the data folder (the `transcribey` command pointed at it), or the
+  project or lock file can't be opened, `run()` shows why in a message box, leaves the files alone,
+  and opens no window.
 - `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
-  in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
-  setup file, which leaves the data folder alone on uninstall.
-- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), opens
-  it again offline to check that the data and the downloaded model are reused, times each start,
-  cancels and repeats a log-off under a running job, and uninstalls it. `.github/workflows/windows.yml` runs all of this, fails
-  when the setup file is over 80 MB, and drafts a release on a `v*` tag.
+  in `licenses/`. It leaves out ONNX Runtime: `pause_detector.py`, a runtime hook, takes the place of
+  the `onnxruntime` module and runs faster-whisper's Silero VAD with NumPy. `launch.py` is its entry
+  script. `installer.iss` (Inno Setup) makes the per-user setup file, which leaves the data folder
+  alone on uninstall.
+- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), saves
+  exports with real mouse input, splits the speakers of a clip with two voices, opens it again offline
+  to check that the data and the downloaded model are reused, checks the window on three screen
+  sizes, and times each start. It also closes and reopens the app at once, starts it while another
+  program holds the data folder, the project file, or the lock file, uploads a Speex file, closes it
+  with an unsaved edit, cancels and repeats a log-off under a running job, starts over while an audio
+  copy is held open, and uninstalls it. With `NVIDIA_FILES`
+  set, it also loads the real NVIDIA files in the installed app and deletes them. With `typhoon`, it
+  only downloads and converts that model, and transcribes a clip with it.
+- `packaging/media/build.py` builds the app's own PyAV against an FFmpeg under the LGPL that has every
+  demuxer and audio decoder for files, and no video decoders, encoders, muxers, or outside libraries.
+  It leaves the wheel and both source archives in `build/media/dist`, which the workflow caches.
+  Python and Docker installs keep the official wheel.
+- `packaging/check_media.py` compares that PyAV with the official one on one file per format and on
+  damaged files, and the pause detector with ONNX Runtime. `packaged` checks that the built app holds
+  that PyAV, its license, and no ONNX Runtime. `report_size.py` prints the size of each part.
+- `.github/workflows/windows.yml` runs all of this, fails when the setup file is over 45 MiB, and
+  drafts a release on a `v*` tag, with the setup file and the FFmpeg and PyAV source archives. The
+  release waits for the installer job and the Typhoon job. The Typhoon test downloads 6.2 GB, so a
+  pull request runs it only with the label `test-conversion`.

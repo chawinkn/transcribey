@@ -10,7 +10,7 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import diarize, models, project
+from . import diarize, models, nvidia, project
 
 
 def add_nvidia_dll_dirs():
@@ -44,7 +44,7 @@ def add_nvidia_dll_dirs():
 
 
 def cuda_count():
-    if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1" or not nvidia.usable():
         return 0
     try:
         import ctranslate2
@@ -356,8 +356,9 @@ class WhisperEngine:
                 return
             except Exception as e:
                 last = e
+                part = "graphics card" if device == "cuda" else "processor"
                 self.on_status(
-                    note=f"Could not use the {device} ({str(e)[:160]}). Trying the next option."
+                    note=f"Could not use the {part} ({str(e)[:160]}). Trying the next option."
                 )
         raise last
 
@@ -455,11 +456,23 @@ class WhisperEngine:
         return [[round(t["start"] / 16000, 2), round(t["end"] / 16000, 2)] for t in stamps]
 
 
-def _engine_worker(conn, inner, model_name, prefer_cpu):
+def _load_nvidia_files(data, conn):
+    nvidia.use_data(data)
+    error = nvidia.load()
+    if error:
+        note = (
+            f"The NVIDIA files could not be loaded ({error[:160]}), so the processor does the "
+            "work. Delete them in step 2 and download them again."
+        )
+        conn.send(("status", {"note": note}))
+    add_nvidia_dll_dirs()
+
+
+def _engine_worker(conn, inner, model_name, prefer_cpu, data):
     """Child process: own the inner engine and answer transcribe requests, streaming segments
     back."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is the parent's to handle
-    add_nvidia_dll_dirs()
+    _load_nvidia_files(data, conn)
     try:
         engine = inner(model_name, prefer_cpu, lambda **kw: conn.send(("status", kw)))
     except Exception as e:
@@ -536,7 +549,7 @@ class ProcessEngine:
         self._conn, child = ctx.Pipe()
         self._proc = ctx.Process(
             target=_engine_worker,
-            args=(child, self.INNER, self.model_name, prefer_cpu),
+            args=(child, self.INNER, self.model_name, prefer_cpu, nvidia.data_dir()),
             daemon=True,
         )
         self._proc.start()
@@ -631,6 +644,7 @@ class RunOptions:
 class Job:
     def __init__(self, project, engine_cls=ProcessEngine):
         self.project, self.engine_cls = project, engine_cls
+        nvidia.use_data(project.dir)
         self._lock = threading.Lock()
         self._st = {}
         self._engine, self._engine_key = None, None
@@ -685,6 +699,16 @@ class Job:
                 return False
             if same(loaded):  # its process ends here, before the files go
                 self._engine = self._engine_key = None
+            change()
+        return True
+
+    def unless_busy(self, change):
+        """Call change, unless a run is on. An idle engine is dropped first, so that its process
+        lets go of the files it loaded."""
+        with self._lock:
+            if self.running:
+                return False
+            self._engine = self._engine_key = None
             change()
         return True
 
@@ -797,8 +821,12 @@ class Job:
             return f"{name} is set to split speakers. Download speaker splitting in step 1 first."
         return None
 
+    def _key(self, source, prefer_cpu):
+        # an engine loaded before the NVIDIA files arrived runs on the processor
+        return source, prefer_cpu, nvidia.installed(self.project.dir)
+
     def _ready_engine(self, run):
-        key = (run.source, run.prefer_cpu)
+        key = self._key(run.source, run.prefer_cpu)
         # voice detection needs no particular model
         if self._engine_key != key and not (run.check and self._engine):
             self._engine = self._engine_key = None
@@ -880,7 +908,7 @@ class Job:
                 )
                 self._engine_key = None
                 engine.use_cpu()
-                self._engine, self._engine_key = engine, (run.source, True)
+                self._engine, self._engine_key = engine, self._key(run.source, True)
                 self._set(device=engine.device)
 
     def _audio(self, rid, name):
