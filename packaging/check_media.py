@@ -302,6 +302,11 @@ def packaged(dist):
     unwanted = [p.name for p in files if any(x in p.name for x in ("x264", "x265", "SvtAv1"))]
     if unwanted:
         fail(f"video encoders in the app: {unwanted}")
+    license = dist / "_internal/licenses/av/licenses/FFmpeg/COPYING.LGPLv2.1"
+    if not license.is_file():
+        fail(f"{license} is missing")
+    if list(dist.glob("_internal/onnxruntime*")):
+        fail("onnxruntime is in the app")
 
 
 def main():

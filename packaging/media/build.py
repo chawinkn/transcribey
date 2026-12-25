@@ -128,7 +128,7 @@ def add_licenses(av, ffmpeg, options):
     for name in ("COPYING.LGPLv2.1", "LICENSE.md"):
         shutil.copy(ffmpeg / name, folder / name)
     (folder / "SOURCE.txt").write_text(
-        f"The FFmpeg libraries are version {FFMPEG}, unchanged, under the LGPL 2.1 or later.\n"
+        f"The FFmpeg libraries are built from unchanged FFmpeg {FFMPEG}, under the LGPL 2.1+.\n"
         f"Source: {FFMPEG_URL}\nSHA-256: {FFMPEG_SHA256}\n"
         "You can replace the DLL files with your own build of the same source.\n"
         f"Build script: packaging/media/build.py in https://github.com/chawinkn/transcribey\n"
