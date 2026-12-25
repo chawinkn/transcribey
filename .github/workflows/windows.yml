@@ -46,17 +46,21 @@ jobs:
       - name: Report the size and enforce the limit
         run: |
           $setup = Get-Item "dist/Transcribey-${{ steps.version.outputs.version }}-windows-x64-setup.exe"
-          "Setup file: {0:N1} MB" -f ($setup.Length / 1MB)
+          "Setup file: {0:N1} MB ({1:N0} bytes)" -f ($setup.Length / 1MB), $setup.Length
           $all = Get-ChildItem dist/Transcribey -Recurse -File | Measure-Object Length -Sum
           "Unpacked: {0:N1} MB" -f ($all.Sum / 1MB)
-          Get-ChildItem dist/Transcribey/_internal | ForEach-Object {
-            $bytes = (Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum
-            [pscustomobject]@{ MB = [math]::Round($bytes / 1MB, 1); Name = $_.Name }
-          } | Sort-Object MB -Descending | Select-Object -First 15 | Format-Table -AutoSize
+          python packaging/report_size.py dist/Transcribey
           if ($setup.Length -gt 80MB) {
             "::error::The setup file is over 80 MB. Exclude what the app does not use in packaging/transcribey.spec."
             exit 1
           }
+      - name: Compare stronger compression (measurement only)
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=0" "/DPacking=lzma2/ultra64" packaging\installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Get-Item "dist/Transcribey-0-windows-x64-setup.exe"
+          "Setup file with lzma2/ultra64: {0:N0} bytes" -f $setup.Length
+          Remove-Item $setup
       - name: Install WebView2 if it is missing
         run: |
           $key = "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
