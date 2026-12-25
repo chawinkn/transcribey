@@ -47,7 +47,7 @@ Install the Windows app, run Transcribey via Docker (bundles `large-v3`), or run
 
 The app runs in its own window. It doesn't need Python, Docker, a browser tab, a terminal, or administrator rights. It needs 64-bit Windows with Microsoft Edge WebView2, which most computers already have.
 
-1. From the [Releases page](https://github.com/chawinkn/transcribey/releases), download `Transcribey-<version>-windows-x64-setup.exe`.
+1. On the [Releases page](https://github.com/chawinkn/transcribey/releases), find the newest `Transcribey-<version>-windows-x64-setup.exe`, and download it. If the page has no such file, the Windows app has no public release: use [Docker](#option-2-docker) or Python instead.
 2. Run the file. The installer isn't signed, so Windows SmartScreen can show **Windows protected your PC**, which means that Windows doesn't know the publisher. If you downloaded the file from the Releases page, click **More info**, and then click **Run anyway**.
 3. Open **Transcribey** from the Start menu.
 
@@ -60,7 +60,7 @@ The setup file holds nothing from NVIDIA, so the app first uses the processor. I
 
 The page offers the files only for a card with compute capability 7.0 or later (GeForce GTX 16 series, RTX 20 series, or newer), at least 2 GB of graphics memory, and driver 528.33 or later. With less than 5.5 GB of graphics memory, the large models (Large v3, Typhoon, and Pathumma) don't fit, so the app starts with Whisper Small. The files are [NVIDIA's cuBLAS package](https://pypi.org/project/nvidia-cublas-cu12/), under [NVIDIA's license](https://docs.nvidia.com/cuda/eula/index.html). To delete them, click the trash icon below **Use**.
 
-The app has no password, so other people who are signed in to the same computer at the same time can open its address and read your transcripts.
+The app has no password. While it runs, other people who are signed in to the same computer can open its address, and they can read, change, and delete your recordings and transcripts.
 
 ### Option 2: Docker
 

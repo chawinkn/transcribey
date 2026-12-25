@@ -188,6 +188,20 @@ def form_closing(closing):
     return handle
 
 
+def fitted(width, height, area):
+    """(x, y, width, height) of a window no larger than `area`, centered in it."""
+    width, height = min(width, area.Width), min(height, area.Height)
+    return area.X + (area.Width - width) // 2, area.Y + (area.Height - height) // 2, width, height
+
+
+def fit_to_screen(form):
+    from System.Windows.Forms import Screen  # pythonnet, which pywebview loads on Windows
+
+    # pywebview neither limits the window to the screen nor centers it
+    area = Screen.FromControl(form).WorkingArea
+    form.SetBounds(*fitted(form.Width, form.Height, area))
+
+
 def run(webview, data):
     transcribe.add_nvidia_dll_dirs()
     try:
@@ -205,15 +219,16 @@ def run(webview, data):
             f"http://127.0.0.1:{httpd.server_address[1]}",
             width=1100,
             height=800,
-            min_size=(480, 600),
+            min_size=(480, 400),
             text_select=True,
         )
         closing = form_closing(close_handler(window, job, httpd.installs))
 
-        def watch_closing():
+        def prepare_window():
             window.native.FormClosing += closing
+            fit_to_screen(window.native)
 
-        window.events.before_show += watch_closing  # the native window exists and is not shown
+        window.events.before_show += prepare_window  # the native window exists and is not shown
         webview.settings["ALLOW_DOWNLOADS"] = True  # the exports are downloads
         webview.start(
             gui="edgechromium", private_mode=False, storage_path=str(project.dir / "window")

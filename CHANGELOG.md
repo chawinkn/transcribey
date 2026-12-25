@@ -1,5 +1,11 @@
 # transcribey
 
+## 0.13.1
+
+### Patch Changes
+
+- [#83](https://github.com/chawinkn/transcribey/pull/83) [`46465e8`](https://github.com/chawinkn/transcribey/commit/46465e8ec23b30e93092479af323a05512e483ca) Thanks [@chawinkn](https://github.com/chawinkn)! - The window of the Windows app opens in the middle of the screen, and no longer extends past the edges or under the taskbar on a small or scaled screen ([#81](https://github.com/chawinkn/transcribey/issues/81)).
+
 ## 0.13.0
 
 ### Minor Changes

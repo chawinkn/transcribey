@@ -328,6 +328,8 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
 - Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
   `localStorage` survives, or any free port when that is taken.
 - The window is pywebview with WebView2. Without WebView2, a message box links to its download.
+  Before it shows, `fit_to_screen()` shrinks it to the screen's working area if needed and centers
+  it there, because pywebview does neither.
 - Closing asks first while a job or a download runs. A confirmed close hides the window, takes the
   focus from the field in use so that its name saves, waits `SAVE_SECONDS` for the page to save, and
   then destroys the window. If the page then still holds an unsaved edit (it cancels a
@@ -338,9 +340,12 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
 - `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
   in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
   setup file, which leaves the data folder alone on uninstall.
-- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), opens
-  it again offline to check that the data and the downloaded model are reused, times each start,
-  cancels and repeats a log-off under a running job, and uninstalls it. With `NVIDIA_FILES` set, it also
-  loads the real NVIDIA files in the installed app and deletes them. `.github/workflows/windows.yml`
-  runs all of this, fails
-  when the setup file is over 80 MB, and drafts a release on a `v*` tag.
+- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), saves
+  exports with real mouse input, splits the speakers of a clip with two voices, opens it again offline
+  to check that the data and the downloaded model are reused, checks the window on three screen
+  sizes, times each start, cancels and repeats a log-off under a running job, and uninstalls it. With
+  `NVIDIA_FILES` set, it also loads the real NVIDIA files in the installed app and deletes them. With
+  `typhoon`, it only downloads and converts that model, and transcribes a clip with it.
+- `.github/workflows/windows.yml` runs all of this, fails when the setup file is over 80 MB, and
+  drafts a release on a `v*` tag. The Typhoon test downloads 6.2 GB, so a pull request runs it only
+  with the label `test-conversion`.

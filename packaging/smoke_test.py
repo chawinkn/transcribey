@@ -1,8 +1,10 @@
 """Install the setup file, test the installed app, and uninstall it. Windows only; run it on a
-computer without Transcribey: python packaging/smoke_test.py SETUP.exe
+computer without Transcribey: python packaging/smoke_test.py SETUP.exe [typhoon]
+With typhoon, only the download and conversion of that model are tested.
 If the test is killed on an elevated computer, delete the value Transcribey.exe under the HKLM key
 SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments, because it opens a
-debugging port."""
+debugging port. A killed test can also leave the screen's scaling changed, so set it again in the
+Windows settings."""
 
 import base64
 import ctypes
@@ -38,8 +40,17 @@ SPEECH = (
     "The quick brown fox jumps over the lazy dog. "
     "Today we are testing the transcription of spoken English."
 )
+# each voice keeps saying a word that the other never says
+TALK = [
+    ("David", "The elephant walked slowly along the river, looking for fresh green leaves."),
+    ("Zira", "My umbrella is bright yellow, and I take it with me when the sky turns grey."),
+    ("David", "Later that afternoon, the elephant found a quiet place to rest under the trees."),
+    ("Zira", "If the rain stops before dinner, I will leave the umbrella near the front door."),
+]
+SCALES = (100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
 WM_CLOSE, WM_COMMAND, IDYES, IDNO = 0x10, 0x111, 6, 7
 WM_SYSCOMMAND, SC_CLOSE = 0x112, 0xF060
+EM_SETSEL, EM_REPLACESEL = 0xB1, 0xC2
 WM_QUERYENDSESSION, WM_ENDSESSION, SMTO_ABORTIFHUNG = 0x11, 0x16, 0x2
 DEVTOOLS, DEBUG = "http://127.0.0.1:9222/json", "--remote-debugging-port=9222"
 POLICY = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
@@ -135,17 +146,17 @@ def upload(path):
     return next(r["id"] for r in api("/api/state")["recordings"] if r["id"] not in before)
 
 
-def transcribe(rid):
+def transcribe(rid, model="small"):
     reply = api(
         "/api/transcribe",
-        {"model": "small", "language": "en", "device": "cpu", "prompt": "", "recordings": [rid]},
+        {"model": model, "language": "en", "device": "cpu", "prompt": "", "recordings": [rid]},
     )
     if not reply.get("ok"):
         fail(f"transcription did not start: {reply}")
 
 
-def evaluate(url, expression):
-    """The value of a JavaScript expression in the page, through its DevTools WebSocket."""
+def devtools(url, *calls):
+    """The results of DevTools (method, params) calls, sent over one WebSocket of the page."""
     address = urllib.parse.urlsplit(url)
     with socket.create_connection((address.hostname, address.port), timeout=10) as sock:
         reply = sock.makefile("rb")
@@ -159,33 +170,79 @@ def evaluate(url, expression):
             raise OSError("no WebSocket")
         while reply.readline().strip():
             pass
-        params = {"expression": expression, "returnByValue": True}
-        text = json.dumps({"id": 1, "method": "Runtime.evaluate", "params": params}).encode()
-        size = len(text)
-        length = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack(">H", size)
-        mask = os.urandom(4)
-        sock.sendall(b"\x81" + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(text)))
-        while True:
-            head = reply.read(2)
-            if len(head) < 2 or head[0] & 0x0F == 8:
-                raise OSError("the WebSocket closed")
-            size = head[1] & 0x7F
-            if size > 125:
-                size = int.from_bytes(reply.read(2 if size == 126 else 8), "big")
-            answer = json.loads(reply.read(size))
-            if answer.get("id") == 1:
-                return answer["result"]["result"].get("value")
+        results = []
+        for number, (method, params) in enumerate(calls, 1):
+            text = json.dumps({"id": number, "method": method, "params": params}).encode()
+            size = len(text)
+            length = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack(">H", size)
+            mask = os.urandom(4)
+            body = bytes(b ^ mask[i % 4] for i, b in enumerate(text))
+            sock.sendall(b"\x81" + length + mask + body)
+            while True:
+                head = reply.read(2)
+                if len(head) < 2 or head[0] & 0x0F == 8:
+                    raise OSError("the WebSocket closed")
+                size = head[1] & 0x7F
+                if size > 125:
+                    size = int.from_bytes(reply.read(2 if size == 126 else 8), "big")
+                answer = json.loads(reply.read(size))
+                if answer.get("id") == number:
+                    break
+            if "error" in answer:
+                raise OSError(f"{method}: {answer['error']}")
+            results.append(answer["result"])
+        return results
 
 
-def page(expression):
-    """The value of a JavaScript expression in the app's page, or None without a page."""
+def page_url():
+    """The DevTools WebSocket of the app's page, or None without a page."""
     # Windows is slow to refuse a closed port, which makes the start times coarse
-    socket.create_connection(("127.0.0.1", 9222), timeout=0.05).close()
+    port = urllib.parse.urlsplit(DEVTOOLS).port
+    socket.create_connection(("127.0.0.1", port), timeout=0.05).close()
     with web.open(DEVTOOLS, timeout=5) as reply:
         pages = json.load(reply)
     for found in pages:
         if found["url"].startswith(URL) and found["title"] == "Transcribey":
-            return evaluate(found["webSocketDebuggerUrl"], expression)
+            return found["webSocketDebuggerUrl"]
+
+
+def page(expression):
+    """The value of a JavaScript expression in the app's page, or None without a page."""
+    url = page_url()
+    if url:
+        params = {"expression": expression, "returnByValue": True}
+        return devtools(url, ("Runtime.evaluate", params))[0]["result"].get("value")
+
+
+def reload_page():
+    """The page again, so that it shows what the test did through the API."""
+    page("window.stale = true; location.reload()")
+    ready = (
+        '!window.stale && document.body.classList.contains("ready") && '
+        'document.querySelector("#s4:not(.hide)") !== null'
+    )
+    wait("reloaded page", 30, lambda: page(ready))
+
+
+def click(selector):
+    """Click an element with the mouse. A page may start a second download only after real
+    input, which a scripted click is not."""
+    point = page(
+        f"(() => {{ const e = document.querySelector({json.dumps(selector)}); "
+        'e.scrollIntoView({block: "center", behavior: "instant"}); '
+        "const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; "
+        "return document.elementFromPoint(x, y) === e ? [x, y] : null; })()"
+    )
+    if not point:
+        fail(f"{selector} cannot be clicked: something covers it")
+    at = {"x": point[0], "y": point[1]}
+    pressed = {**at, "button": "left", "clickCount": 1}
+    events = (("mouseMoved", at), ("mousePressed", pressed), ("mouseReleased", pressed))
+    calls = [("Input.dispatchMouseEvent", {"type": kind, **event}) for kind, event in events]
+    try:
+        devtools(page_url(), *calls)
+    except TimeoutError:
+        pass  # a save dialog can hold up the reply, and the caller waits for that dialog
 
 
 def usable():
@@ -312,10 +369,32 @@ def screenshot(path):
         print(f"no screenshot: {shot.stderr[-500:]}", flush=True)
 
 
-def installed_model():
-    item = api("/api/installs")["items"]["small"]
+def say(path, turns):
+    """A WAV file of (part of a voice's name, or "" for the default voice; text) turns."""
+    script = (
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$names = $s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }; "
+        "'voices: ' + ($names -join ', '); "
+        "$s.SetOutputToWaveFile($env:WAV); "
+        "foreach ($turn in ($env:TURNS | ConvertFrom-Json)) { "
+        "if ($turn[0]) { $s.SelectVoice(@($names -like ('*' + $turn[0] + '*'))[0]) }; "
+        "$s.Speak($turn[1]) }; $s.Dispose()"
+    )
+    made = run(
+        ["powershell", "-NoProfile", "-Command", script],
+        60,
+        env={**os.environ, "WAV": str(path), "TURNS": json.dumps(turns)},
+    )
+    if made.returncode or not path.is_file():
+        fail(f"no speech file: {made.stderr}")
+    return made.stdout.strip()
+
+
+def installed(name):
+    item = api("/api/installs")["items"][name]
     if item["phase"] in ("error", "cancelled"):
-        fail(f"model download: {item}")
+        fail(f"download of {name}: {item}")
     return item["phase"] == "done"
 
 
@@ -352,7 +431,152 @@ def nvidia_files(rid):
         fail(f"the NVIDIA files were not deleted: {reply}, {left}")
 
 
-def test(setup, tmp, shot):
+def split_speakers(tmp):
+    clip = tmp / "talk.wav"
+    print(say(clip, TALK), flush=True)
+    with wave.open(str(clip)) as w:
+        length = w.getnframes() / w.getframerate()
+    if length < 20:
+        fail(f"the two-voice clip is only {length:.1f} s long")
+    api("/api/install", {"name": "diarizer"})
+    wait("installed speaker splitting", 600, lambda: installed("diarizer"))
+    rid = upload(clip)
+    reply = api("/api/recording", {"id": rid, "split": True})
+    if not reply.get("ok"):
+        fail(f"speaker splitting was not switched on: {reply}")
+    transcribe(rid)
+    wait("finished transcription", 600, finished)
+    lines = [line for line in api("/api/state")["lines"] if line["rec"] == rid]
+    for line in lines:
+        print(f"{line['spk']}: {line['text']}", flush=True)
+    first, second = (
+        {line["spk"] for line in lines if word in line["text"].lower()}
+        for word in ("elephant", "umbrella")
+    )
+    if not first or not second or first & second:
+        fail(f"the two voices are not told apart: {first} and {second}")
+
+
+def screen_source():
+    """The adapter and source of the first screen, as DisplayConfig names them, or None."""
+    user32 = ctypes.windll.user32
+    paths, modes = wintypes.UINT(), wintypes.UINT()
+    only_active = 2
+    user32.GetDisplayConfigBufferSizes(only_active, ctypes.byref(paths), ctypes.byref(modes))
+    path = ctypes.create_string_buffer(72 * paths.value)
+    mode = ctypes.create_string_buffer(64 * modes.value)
+    failed = user32.QueryDisplayConfig(
+        only_active, ctypes.byref(paths), path, ctypes.byref(modes), mode, None
+    )
+    return None if failed or not paths.value else path.raw[:12]
+
+
+def scaling(percent=None):
+    """The screen's scaling in percent, after setting it to `percent` if given; None when that
+    cannot be told or set."""
+    user32, source = ctypes.windll.user32, screen_source()
+    if not source:
+        return None
+    # undocumented requests of the Settings app: -3 reads the scaling and -4 sets it, both in
+    # steps from the recommended one
+    got = ctypes.create_string_buffer(struct.pack("<iI", -3, 32) + source, 32)
+    if user32.DisplayConfigGetDeviceInfo(got):
+        return None
+    lowest, current, highest = struct.unpack_from("<3i", got, 20)
+    if percent is None:
+        return SCALES[current - lowest]
+    wanted = SCALES.index(percent) + lowest
+    if not lowest <= wanted <= highest:
+        return None
+    request = struct.pack("<iI", -4, 24) + source + struct.pack("<i", wanted)
+    if user32.DisplayConfigSetDeviceInfo(ctypes.create_string_buffer(request, 24)):
+        return None
+    return scaling()
+
+
+def set_screen(width, height, percent):
+    """Whether the screen now has this size and scaling."""
+    user32 = ctypes.windll.user32
+    mode = ctypes.create_string_buffer(220)  # DEVMODEW
+    struct.pack_into("<H", mode, 68, 220)  # dmSize
+    done = user32.EnumDisplaySettingsW(None, -1, mode)
+    struct.pack_into("<I", mode, 72, 0x80000 | 0x100000)  # dmFields: width and height
+    struct.pack_into("<2I", mode, 172, width, height)
+    done = done and not user32.ChangeDisplaySettingsW(mode, 0) and scaling(percent) == percent
+    if done:
+        time.sleep(3)  # the desktop and its taskbar settle after a change
+        return True
+    text = f"NOT TESTED: this screen cannot do {width}x{height} at {percent}%"
+    if os.environ.get("GITHUB_ACTIONS"):
+        fail(text)  # a run there must not pass without the check
+    print(text, flush=True)
+    return False
+
+
+def restore_screen(percent):
+    """The resolution first, because a test's resolution may not support the scaling."""
+    ctypes.windll.user32.ChangeDisplaySettingsW(None, 0)
+    time.sleep(3)
+    if percent and scaling() != percent:
+        scaling(percent)
+        time.sleep(3)
+
+
+def check_window(case):
+    """The window is inside the screen's working area, and centered in it."""
+    user32, hwnd = ctypes.windll.user32, wintypes.HWND(app_windows()[0])
+    window, area = wintypes.RECT(), wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(window))
+    user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)  # SPI_GETWORKAREA
+    shown, space = ((r.left, r.top, r.right, r.bottom) for r in (window, area))
+    print(
+        f"window {case}: {shown} in work area {space}, {user32.GetDpiForWindow(hwnd)} DPI",
+        flush=True,
+    )
+    left, top = window.left - area.left, window.top - area.top
+    right, bottom = area.right - window.right, area.bottom - window.bottom
+    if min(left, top, right, bottom) < 0 or abs(left - right) > 1 or abs(top - bottom) > 1:
+        fail(f"the window {case} does not fit the work area, or is not centered in it")
+
+
+def dialog_field(dialog):
+    """The file name field of a save dialog, or None."""
+    user32, found = ctypes.windll.user32, []
+    user32.GetAncestor.restype = wintypes.HWND
+
+    def kind(hwnd):
+        name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(wintypes.HWND(hwnd), name, 256)
+        return name.value
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        parent = user32.GetAncestor(wintypes.HWND(hwnd), 1)  # GA_PARENT
+        shown = user32.IsWindowVisible(hwnd)
+        if shown and kind(hwnd) == "Edit" and kind(parent) == "ComboBox":
+            found.append(hwnd)
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(dialog), each, 0)
+    return found[0] if found else None
+
+
+def save_export(target):
+    """Save an export through the page's link and the window's own dialog."""
+    path = f"/export{target.suffix}"
+    expected = api(path).encode()
+    click(f'a[href="{path}"]')
+    dialog = wait("save dialog", 30, dialogs)[0]
+    field = wintypes.HWND(wait("file name field", 30, lambda: dialog_field(dialog)))
+    # typed over the default name, because the dialog ignores a text that is only set
+    ctypes.windll.user32.SendMessageW(field, EM_SETSEL, 0, -1)
+    ctypes.windll.user32.SendMessageW(field, EM_REPLACESEL, 0, ctypes.c_wchar_p(str(target)))
+    send(dialog, WM_COMMAND, 1)  # IDOK, the Save button
+    wait("closed save dialog", 30, lambda: not dialogs())
+    wait(f"saved {path}", 30, lambda: target.is_file() and target.read_bytes() == expected)
+
+
+def install(setup, tmp):
     step("install")
     log = tmp / "setup.log"
     result = run([str(setup), *SILENT, "/SP-", f"/LOG={log}"], 600)
@@ -383,6 +607,58 @@ def test(setup, tmp, shot):
     if not any("Administrative install mode: No" in s for s in mode):
         fail("setup did not install for the current user only")
 
+
+def uninstall():
+    step("uninstall")
+    project = DATA / "project.json"
+    audio = {path: path.read_bytes() for path in (DATA / "audio").iterdir()}
+    if not audio or not all(audio.values()):
+        fail(f"no uploaded audio to keep: {list(audio)}")
+    run([str(PROGRAM / "unins000.exe"), *SILENT], 300)
+    wait("removal of the program folder", 120, lambda: not PROGRAM.exists())
+    wait("removal of the shortcut", 30, lambda: not SHORTCUT.exists())
+    if not project.is_file():
+        fail(f"{project} is gone")
+    for path, content in audio.items():
+        if not path.is_file() or path.read_bytes() != content:
+            fail(f"{path} is gone or changed")
+
+
+def test_conversion(setup, tmp):
+    """The model that the app converts itself: several GB to download, and as much memory."""
+    install(setup, tmp)
+    step("start")
+    app, _ = start()
+    speech = tmp / "speech.wav"
+    say(speech, [("", SPEECH)])
+    rid = upload(speech)
+
+    step("download and convert Typhoon")
+    converting = False
+
+    def converted():
+        nonlocal converting
+        done = installed("typhoon")
+        converting |= api("/api/installs")["items"]["typhoon"]["phase"] == "converting"
+        return done
+
+    api("/api/install", {"name": "typhoon"})
+    wait("converted model", 1800, converted, pause=2)
+    if not converting:
+        fail("the model was never converting")
+    model = next(m for m in api("/api/state")["env"]["models"] if m["name"] == "typhoon")
+    if model["state"] != "installed":
+        fail(f"the model is not installed: {model}")
+
+    step("transcribe with Typhoon")
+    transcribe(rid, "typhoon")
+    wait("finished transcription", 900, finished, pause=2)
+    close(app)
+    uninstall()
+
+
+def test(setup, tmp, shot, percent):
+    install(setup, tmp)
     step("first start: the window shows the page")
     app, first = start()
     state = api("/api/state")
@@ -394,6 +670,7 @@ def test(setup, tmp, shot):
     ctypes.windll.user32.SetForegroundWindow(wintypes.HWND(app_windows()[0]))
     time.sleep(1)  # the screen is painted a moment after the page is drawn
     screenshot(shot)
+    check_window("on the default screen")
 
     step("second copy")
     run([str(EXE)], 60)
@@ -402,21 +679,10 @@ def test(setup, tmp, shot):
 
     step("transcribe")
     speech = tmp / "speech.wav"
-    script = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        "$s.SetOutputToWaveFile($env:WAV); $s.Speak($env:TEXT); $s.Dispose()"
-    )
-    made = run(
-        ["powershell", "-NoProfile", "-Command", script],
-        60,
-        env={**os.environ, "WAV": str(speech), "TEXT": SPEECH},
-    )
-    if made.returncode or not speech.is_file():
-        fail(f"no speech file: {made.stderr}")
+    say(speech, [("", SPEECH)])
     rid = upload(speech)
     api("/api/install", {"name": "small"})
-    wait("downloaded model", 600, installed_model)
+    wait("downloaded model", 600, lambda: installed("small"))
     transcribe(rid)
     wait("finished transcription", 600, finished)
     text = api("/export.txt").lower()
@@ -424,6 +690,14 @@ def test(setup, tmp, shot):
         fail(f"unexpected transcript: {text!r}")
 
     nvidia_files(rid)
+
+    step("save exports")
+    reload_page()
+    for kind in ("txt", "srt"):  # a second save in one window can fail on its own
+        save_export(tmp / f"saved.{kind}")
+
+    step("split speakers")
+    split_speakers(tmp)
 
     step("convert")
     source, converted = tmp / "tiny", tmp / "converted"
@@ -462,8 +736,11 @@ def test(setup, tmp, shot):
 
     step("open again, offline")
     nowhere = "http://127.0.0.1:9"  # nothing listens here, so every download of the app fails
+    fits = set_screen(1366, 768, 100)
     app, seconds = start({"HTTP_PROXY": nowhere, "HTTPS_PROXY": nowhere})
     times = [seconds]
+    if fits:
+        check_window("at 1366x768, 100%")
     state = api("/api/state")
     found = {r["id"] for r in state["recordings"]}
     if found != kept:
@@ -479,9 +756,13 @@ def test(setup, tmp, shot):
     close(app)
 
     step("start and close again")
+    fits = set_screen(1920, 1080, 150)
     app, seconds = start()
     times.append(seconds)
+    if fits:
+        check_window("at 1920x1080, 150%")
     close(app)
+    restore_screen(percent)
 
     step("close with an unsaved edit")
     app, seconds = start()
@@ -507,25 +788,27 @@ def test(setup, tmp, shot):
         flush=True,
     )
 
-    step("uninstall")
-    project = DATA / "project.json"
-    run([str(PROGRAM / "unins000.exe"), *SILENT], 300)
-    wait("removal of the program folder", 120, lambda: not PROGRAM.exists())
-    if not project.is_file():
-        fail(f"{project} is gone")
+    uninstall()
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["typhoon"]):
         sys.exit(__doc__)
+    # physical pixels, on every screen
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     if PROGRAM.exists() or DATA.exists() or pids():
         fail(f"Transcribey is already on this computer ({PROGRAM}, {DATA})")
     setup = Path(sys.argv[1]).resolve()
     shot = setup.parent / "window.png"
+    percent = scaling()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp).resolve()  # without short names, which a save dialog may not take
         try:
             allow_debugging(True)
-            test(setup, Path(tmp), shot)
+            if sys.argv[2:]:
+                test_conversion(setup, tmp)
+            else:
+                test(setup, tmp, shot, percent)
         except BaseException:
             print(f"windows: {windows()}; processes: {pids()}", flush=True)
             if not shot.exists():
@@ -534,6 +817,7 @@ def main():
             raise
         finally:
             allow_debugging(False)
+            restore_screen(percent)
     print("All steps passed.")
 
 
