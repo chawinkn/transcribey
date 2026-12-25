@@ -1,5 +1,8 @@
 """Install the setup file, test the installed app, and uninstall it. Windows only; run it on a
-computer without Transcribey: python packaging/smoke_test.py SETUP.exe"""
+computer without Transcribey: python packaging/smoke_test.py SETUP.exe
+If the test is killed on an elevated computer, delete the value Transcribey.exe under the HKLM key
+SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments, because it opens a
+debugging port."""
 
 import base64
 import ctypes
@@ -34,6 +37,7 @@ SPEECH = (
     "Today we are testing the transcription of spoken English."
 )
 WM_CLOSE, WM_COMMAND, IDYES, IDNO = 0x10, 0x111, 6, 7
+WM_SYSCOMMAND, SC_CLOSE = 0x112, 0xF060
 WM_QUERYENDSESSION, WM_ENDSESSION, SMTO_ABORTIFHUNG = 0x11, 0x16, 0x2
 DEVTOOLS, DEBUG = "http://127.0.0.1:9222/json", "--remote-debugging-port=9222"
 POLICY = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
@@ -173,6 +177,8 @@ def evaluate(url, expression):
 
 def page(expression):
     """The value of a JavaScript expression in the app's page, or None without a page."""
+    # Windows is slow to refuse a closed port, which makes the start times coarse
+    socket.create_connection(("127.0.0.1", 9222), timeout=0.05).close()
     with web.open(DEVTOOLS, timeout=5) as reply:
         pages = json.load(reply)
     for found in pages:
@@ -204,7 +210,7 @@ def start(env=()):
     began = time.monotonic()
     # no console and no standard streams, as when started from the Start menu
     app = subprocess.Popen([str(EXE)], env=env, creationflags=subprocess.DETACHED_PROCESS)
-    wait("usable window", 90, usable, pause=0.1)
+    wait("usable window", 90, usable, pause=0.05)
     seconds = time.monotonic() - began
     print(f"usable after {seconds:.2f} s", flush=True)
     wait("window titled Transcribey", 30, app_windows)
@@ -238,6 +244,30 @@ def ask_window(hwnd, message, value=0):
         wintypes.HWND(hwnd), message, value, 0, SMTO_ABORTIFHUNG, 10_000, ctypes.byref(result)
     )
     return bool(answered), result.value
+
+
+def stays_open(app, after):
+    time.sleep(3)
+    if app.poll() is not None or not app_windows():
+        fail(f"{after} closed the app")
+
+
+def answer_close(main, answer, message=WM_CLOSE, value=0):
+    """Ask the window to close while a transcription runs, and answer the question."""
+    if not api("/api/status")["running"]:
+        fail("the transcription ended before the window could be closed")
+    send(main, message, value)
+    question = wait("question", 30, dialogs)[0]
+    send(question, WM_COMMAND, answer)
+    wait("closed question", 30, lambda: not dialogs())
+
+
+def ask_log_off(main):
+    answer = ask_window(main, WM_QUERYENDSESSION)
+    if not all(answer) or dialogs():
+        fail(f"the app held up the log-off: answered and result {answer}, {windows()}")
+    if not api("/api/status")["running"]:
+        fail("the transcription ended before the log-off")
 
 
 def screenshot(path):
@@ -297,7 +327,7 @@ def test(setup, tmp, shot):
     app, first = start()
     state = api("/api/state")
     if not state["env"]["engine"]:
-        fail(f"the speech engine does not load: {state['env']}")
+        fail(f"the speech engine is missing: {state['env']}")
     note = page('document.querySelector("#envBox").textContent') or ""
     if "pip install" in note or "This app uses the processor" not in note:
         fail(f"wrong note about the graphics card: {note!r}")
@@ -361,17 +391,9 @@ def test(setup, tmp, shot):
     transcribe(long_rid)
     kept = {r["id"] for r in api("/api/state")["recordings"]}
     main = app_windows()[0]
-    for answer in (IDNO, IDYES):
-        if not api("/api/status")["running"]:
-            fail("the transcription ended before the window could be closed")
-        send(main, WM_CLOSE)
-        question = wait("question", 30, dialogs)[0]
-        send(question, WM_COMMAND, answer)
-        wait("closed question", 30, lambda: not dialogs())
-        if answer == IDNO:
-            time.sleep(3)
-            if app.poll() is not None or not app_windows():
-                fail("answering No closed the app")
+    answer_close(main, IDNO)
+    stays_open(app, "answering No")
+    answer_close(main, IDYES)
 
     step("no process is left")
     wait("end of every Transcribey.exe", 60, lambda: ended(app))
@@ -404,11 +426,11 @@ def test(setup, tmp, shot):
     times.append(seconds)
     transcribe(long_rid)
     main = app_windows()[0]
-    answer = ask_window(main, WM_QUERYENDSESSION)
-    if not all(answer) or dialogs():
-        fail(f"the app held up the log-off: answered and result {answer}, {windows()}")
-    if not api("/api/status")["running"]:
-        fail("the transcription ended before the log-off")
+    ask_log_off(main)
+    ask_window(main, WM_ENDSESSION, 0)  # another program cancels the log-off
+    stays_open(app, "a cancelled log-off")
+    answer_close(main, IDNO, WM_SYSCOMMAND, SC_CLOSE)  # the close button of the title bar
+    ask_log_off(main)
     ask_window(main, WM_ENDSESSION, 1)  # the app may end before it answers
     quiet_end(app)
 

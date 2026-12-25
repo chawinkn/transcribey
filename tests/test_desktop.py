@@ -109,10 +109,32 @@ class CloseTest(unittest.TestCase):
         self.window.destroy.assert_not_called()
 
     def test_blur_runs_before_the_window_goes_and_its_failure_does_not_matter(self):
-        self.window.run_js.side_effect = RuntimeError("no page")
-        with mock.patch.object(threading, "excepthook"):
+        blurred = threading.Event()
+
+        def blur(script):
+            blurred.set()
+            raise RuntimeError("no page")
+
+        def save_wait(seconds):
+            blurred.wait(1)  # the blur has its own thread
+            self.window.save_wait()
+
+        self.window.run_js.side_effect = blur
+        with (
+            mock.patch.object(desktop, "time") as clock,
+            mock.patch.object(threading, "excepthook"),
+        ):
+            clock.sleep.side_effect = save_wait
             self.assert_closes()
-        self.window.run_js.assert_called_once_with("document.activeElement?.blur()")
+        self.assertEqual(
+            self.window.mock_calls,
+            [
+                mock.call.hide(),
+                mock.call.run_js("document.activeElement?.blur()"),
+                mock.call.save_wait(),
+                mock.call.destroy(),
+            ],
+        )
 
     def args(self, reason):
         args = mock.Mock(Cancel=False)
