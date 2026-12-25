@@ -1169,7 +1169,8 @@ button.pearl {
   border-width: 0 0 2.5px 2.5px;
   rotate: -45deg;
 }
-#nvidia {
+#nvidia,
+#splitting {
   margin-top: 6px;
   display: flex;
   flex-wrap: wrap;
@@ -1184,7 +1185,7 @@ button.pearl {
 }
 .mrow button.trash,
 #nvidia button.trash,
-.rowhint.split button.trash {
+#splitting button.trash {
   display: grid;
   place-items: center;
   width: 36px;
@@ -1197,8 +1198,8 @@ button.pearl {
 .mrow button.trash:focus-visible,
 #nvidia button.trash:hover:not(:disabled),
 #nvidia button.trash:focus-visible,
-.rowhint.split button.trash:hover:not(:disabled),
-.rowhint.split button.trash:focus-visible {
+#splitting button.trash:hover:not(:disabled),
+#splitting button.trash:focus-visible {
   color: var(--bad);
   background: var(--badbg);
 }

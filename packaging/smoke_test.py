@@ -826,7 +826,7 @@ def delete_downloads():
     ):
         fail(f"an open program file: {said!r}, {api('/api/state')['env']['diarizer']}")
 
-    delete_with_the_page("[data-split] .trash", "need the download again")
+    delete_with_the_page("#splitting .trash", "need the download again")
     offer = 'document.querySelector("[data-split] button")?.textContent'
     wait(
         "offer to download speaker splitting",

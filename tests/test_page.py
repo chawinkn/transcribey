@@ -152,6 +152,11 @@ class PageTest(unittest.TestCase):
         self.assertEqual(list((p.dir / "models").iterdir()), [])
         self.assertEqual([ln["text"] for ln in p.state()["lines"]], ["kept"])
 
+    def installed_splitting(self, p):
+        diarize.tool_path(p.dir).parent.mkdir(parents=True)
+        diarize.tool_path(p.dir).write_bytes(b"tool")
+        (diarize.diarizer_dir(p.dir) / "model.onnx").write_bytes(b"m" * 3_000_000)
+
     @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
     def test_speaker_splitting_can_be_deleted(self):
         p, url = self.serve()
@@ -159,17 +164,21 @@ class PageTest(unittest.TestCase):
         rid = p.state()["recordings"][0]["id"]
         p.update_recording(rid, split=True)
         p.replace_lines(rid, [seg(0, "kept")])
-        folder = diarize.diarizer_dir(p.dir)
-        diarize.tool_path(p.dir).parent.mkdir(parents=True)
-        diarize.tool_path(p.dir).write_bytes(b"tool")
-        (folder / "model.onnx").write_bytes(b"m" * 3_000_000)
+        self.installed_splitting(p)
         speakers = p.state()["speakers"]
         self.drive("deleteSplitting", url)
-        self.assertFalse(folder.exists())
+        self.assertFalse(diarize.diarizer_dir(p.dir).exists())
         state = p.state()
         self.assertEqual([ln["text"] for ln in state["lines"]], ["kept"])
         self.assertEqual(state["speakers"], speakers)
         self.assertEqual([r["name"] for r in state["recordings"]], ["a"])
+
+    @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
+    def test_speaker_splitting_can_be_deleted_without_a_recording(self):
+        p, url = self.serve()
+        self.installed_splitting(p)
+        self.drive("deleteSplitting", url)
+        self.assertFalse(diarize.diarizer_dir(p.dir).exists())
 
     def test_the_busy_bar_fades_with_reduced_motion(self):
         _, url = self.serve()

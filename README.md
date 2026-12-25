@@ -179,7 +179,7 @@ To install it:
 
 The download is about 180 MB, and the installed files take about 420 MB in `diarizer/` inside the data folder. The page unpacks the files while they download, and shows the progress of what's left.
 
-To delete speaker splitting, click the trash icon under a recording that's set to **Several people: split automatically**.
+To delete speaker splitting, in step 2, click the trash icon next to **Speaker splitting is installed**.
 
 If you prefer a command, run one of the following, and then reload the page:
 

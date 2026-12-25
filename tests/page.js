@@ -229,9 +229,19 @@ const scenarios = {
   async deleteSplitting() {
     const host = `document.querySelector("[data-split]")`;
     const offered = `${host}?.querySelector("button")?.textContent.startsWith("Download speaker splitting")`;
-    await until(`${host}?.querySelector(".trash")`);
-    await expect(`${host}.textContent.includes("Speaker splitting is installed (3 MB).")`);
-    await run(`${host}.querySelector(".trash").click()`);
+    const line = `document.querySelector("#splitting")`;
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 375,
+      height: 740,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await until(`${line}?.querySelector(".trash")`);
+    await expect(`${line}.textContent === "Speaker splitting is installed (3 MB)."`);
+    await expect(`!document.querySelector("[data-split] .trash")`);
+    await expect(`document.documentElement.scrollWidth <= 375`);
+    await run(`${line}.querySelector(".trash").focus()`);
+    await run(`${line}.querySelector(".trash").click()`);
     await until(`document.querySelector("#dlg").open`);
     const asked = await run(`document.querySelector("#dlgMsg").textContent`);
     for (const words of [
@@ -240,12 +250,13 @@ const scenarios = {
     ])
       if (!asked.includes(words)) throw new Error(asked);
     await run(`document.querySelector("#dlgOk").click()`);
+    const gone = `${line}?.textContent === "" && (!${host} || ${offered})`;
     await until(
-      `${offered} && document.querySelector("#instLive").textContent === "Speaker splitting is deleted."`,
+      `${gone} && document.querySelector("#instLive").textContent === "Speaker splitting is deleted."`,
     );
-    await expect(`document.activeElement === ${host}.querySelector("button")`);
+    await expect(`document.activeElement === document.querySelector("#device")`);
     await run(`window.old = true, location.reload()`);
-    await until(`!window.old && ${offered}`);
+    await until(`!window.old && document.body?.classList.contains("ready") && ${gone}`);
   },
   async reducedMotion() {
     await until(`document.body?.classList.contains("ready")`);
