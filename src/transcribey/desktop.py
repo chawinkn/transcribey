@@ -25,6 +25,9 @@ UNSAVED = '!window.dispatchEvent(new Event("beforeunload", { cancelable: true })
 UNSAVED_QUESTION = "Some edits are not saved yet, and closing now loses them. Close anyway?"
 WAIT_SECONDS = 15  # for another copy that is starting or closing
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+# --bg in style.css: what shows wherever the page is not painted yet, instead of white
+LIGHT, DARK = "#eef0ff", "#000000"
+THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 MB_OKCANCEL, MB_YESNO, MB_ICONWARNING = 0x1, 0x4, 0x30
 MB_DEFBUTTON2, MB_TASKMODAL = 0x100, 0x2000
 MB_SETFOREGROUND, MB_TOPMOST = 0x10000, 0x40000
@@ -203,6 +206,31 @@ def fit_to_screen(form):
     form.SetBounds(*fitted(form.Width, form.Height, area))
 
 
+def background():
+    """The page's background color under the Windows app theme."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, THEME_KEY) as key:
+            light = winreg.QueryValueEx(key, "AppsUseLightTheme")[0]
+    except (ImportError, OSError):  # an unset theme is light
+        return LIGHT
+    return LIGHT if light else DARK
+
+
+def follow_theme(form):
+    """Keep the color behind the page right when the theme changes while the app is open."""
+    from Microsoft.Win32 import SystemEvents
+    from System.Drawing import ColorTranslator
+
+    def paint(sender, args):
+        color = ColorTranslator.FromHtml(background())
+        form.BackColor = color
+        form.browser.webview.DefaultBackgroundColor = color
+
+    SystemEvents.UserPreferenceChanged += paint  # raised on the window's own thread
+
+
 def run(webview, data):
     transcribe.add_nvidia_dll_dirs()
     try:
@@ -223,6 +251,9 @@ def run(webview, data):
     httpd = listen(project, job)
     remove_split_audio(project.dir)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    color = background()
+    # WebView2 reads this before the color that pywebview sets takes effect, as AARRGGBB
+    os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] = "0xFF" + color[1:]
     try:
         window = webview.create_window(
             TITLE,
@@ -231,12 +262,14 @@ def run(webview, data):
             height=800,
             min_size=(480, 400),
             text_select=True,
+            background_color=color,
         )
         closing = form_closing(close_handler(window, job, httpd.installs))
 
         def prepare_window():
             window.native.FormClosing += closing
             fit_to_screen(window.native)
+            follow_theme(window.native)
 
         window.events.before_show += prepare_window  # the native window exists and is not shown
         webview.settings["ALLOW_DOWNLOADS"] = True  # the exports are downloads
