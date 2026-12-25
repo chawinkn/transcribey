@@ -59,6 +59,8 @@ FILES = {
 LONG = ("long.flac", "long.opus", "long.m4a", "long.mp3")
 ZIPPED = "craig.zip"
 SPEEX = "speex.ogg"
+# a copy of each file that ends early, and two files that hold no audio
+DAMAGED = [*(f"cut-{name}" for name in [*FILES, SPEEX]), "random.mp3", "empty.wav"]
 # decoders and demuxers of the official PyAV that the app's own PyAV leaves out on purpose
 LEFT_OUT = {
     "decoders": {
@@ -202,6 +204,14 @@ def speech(folder):
     return found
 
 
+def damage(folder):
+    for name in [*FILES, SPEEX]:
+        content = (folder / name).read_bytes()
+        (folder / f"cut-{name}").write_bytes(content[: len(content) * 6 // 10])
+    (folder / "random.mp3").write_bytes(random.Random(0).randbytes(65536))
+    (folder / "empty.wav").write_bytes(b"")
+
+
 def make_files(folder):
     import numpy as np
 
@@ -211,6 +221,7 @@ def make_files(folder):
     for name, (container, codec, rate, layout, video) in FILES.items():
         encode(folder / name, container, codec, rate, layout, video, signal(rate, 3))
     write_speex(folder / SPEEX)
+    damage(folder)
     with zipfile.ZipFile(folder / ZIPPED, "w") as archive:
         archive.write(folder / "flac.flac", "1-name.flac")
     # 30 minutes of real speech, to time the decoding
@@ -225,24 +236,51 @@ def make_files(folder):
         encode(folder / name, container, codec, 16000, "mono", None, real)
 
 
+def split_audio(path, folder):
+    """The audio that the app gives to the speaker splitting."""
+    import numpy as np
+
+    from transcribey.diarize import _write_wav
+
+    wav = folder / "speakers.wav"
+    _write_wav(path, wav, lambda: False)
+    with wave.open(str(wav)) as file:
+        return np.frombuffer(file.readframes(file.getnframes()), np.int16)
+
+
 def decode(path, folder):
     """What the app reads from a file: the audio for Whisper, the length, and the audio for the
     speaker splitting."""
-    from transcribey.diarize import _write_wav
     from transcribey.project import probe_duration
     from transcribey.transcribe import WhisperEngine
 
     audio = WhisperEngine.load_audio(path)
-    wav = folder / "speakers.wav"
-    _write_wav(path, wav, lambda: False)
-    with wave.open(str(wav)) as file:
-        split = file.readframes(file.getnframes())
-    return audio, probe_duration(path), split
+    return audio, probe_duration(path), split_audio(path, folder)
+
+
+def outcome(read, *args):
+    """The audio, or the error: both are results for a damaged file."""
+    try:
+        return read(*args)
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def damaged_results(folder):
+    from transcribey.project import probe_duration
+    from transcribey.transcribe import WhisperEngine
+
+    return {
+        name: (
+            probe_duration(folder / name),
+            outcome(WhisperEngine.load_audio, folder / name),
+            outcome(split_audio, folder / name, folder),
+        )
+        for name in DAMAGED
+    }
 
 
 def results(folder):
-    import numpy as np
-
     from transcribey.project import Project
 
     found = {name: decode(folder / name, folder) for name in [*FILES, SPEEX, *SPEECH]}
@@ -254,8 +292,6 @@ def results(folder):
         if len(extracted) != 1:
             fail(f"the zip gave {extracted}")
         found[ZIPPED] = decode(extracted[0], folder)
-    for name, (audio, seconds, split) in found.items():
-        found[name] = (audio, seconds, np.frombuffer(split, np.int16).copy())
     return found
 
 
@@ -281,9 +317,44 @@ def shown(runs):
 def make(folder):
     check_versions()
     make_files(folder)
-    reference = {"names": names(), "files": results(folder), "times": time_decoding(folder)}
+    reference = {
+        "names": names(),
+        "files": results(folder),
+        "damaged": damaged_results(folder),
+        "times": time_decoding(folder),
+    }
     (folder / "reference.pickle").write_bytes(pickle.dumps(reference))
     print(f"recorded {len(reference['files'])} files")
+
+
+def same_length(seconds, expected):
+    if seconds is None or expected is None:
+        return seconds is expected
+    return abs(seconds - expected) <= 0.001
+
+
+def compare_damaged(found, reference):
+    """What differs; an error must have the same text."""
+    import numpy as np
+
+    bad = []
+    for name, (seconds, *sounds) in found.items():
+        old_seconds, *old_sounds = reference[name]
+        if not same_length(seconds, old_seconds):
+            bad.append(f"{name}: length {seconds}, expected {old_seconds}")
+        line = [f"length {seconds}"]
+        for use, sound, old, scale in zip(("whisper", "speakers"), sounds, old_sounds, (32768, 1)):
+            result = sound if isinstance(sound, str) else f"{len(sound)} samples"
+            expected = old if isinstance(old, str) else f"{len(old)} samples"
+            line.append(f"{use}: {result}")
+            if result != expected:
+                bad.append(f"{name}, {use}: {result}, expected {expected}")
+            elif not isinstance(sound, str):
+                difference = np.abs(sound.astype(float) - old).max() * scale
+                if difference > 2:
+                    bad.append(f"{name}, {use}: the sound differs by {difference}")
+        print(f"{name}: {'; '.join(line)}")
+    return bad
 
 
 def compare_files(folder):
@@ -308,10 +379,9 @@ def compare_files(folder):
         # float decoders may round the last bit in another way with another compiler
         if difference > 2 or not np.abs(audio).max() > 0.05:
             bad.append(f"{name}: the sound differs by {difference}")
-        if (seconds is None) != (old_seconds is None) or abs(
-            (seconds or 0) - (old_seconds or 0)
-        ) > (0.001):
+        if not same_length(seconds, old_seconds):
             bad.append(f"{name}: length {seconds}, expected {old_seconds}")
+    bad += compare_damaged(damaged_results(folder), reference["damaged"])
     for name, runs in time_decoding(folder).items():
         print(f"decode 30 min {name}: official {shown(reference['times'][name])}")
         print(f"decode 30 min {name}: ours     {shown(runs)}")

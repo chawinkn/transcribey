@@ -26,6 +26,8 @@ import wave
 from ctypes import wintypes
 from pathlib import Path
 
+from check_media import write_speex
+
 PROGRAM = Path(os.environ.get("LOCALAPPDATA", ""), "Programs", "Transcribey")
 EXE = PROGRAM / "Transcribey.exe"
 DATA = Path(os.environ.get("LOCALAPPDATA", ""), "Transcribey")
@@ -426,6 +428,26 @@ def box_text(box):
     return " ".join(found)
 
 
+def refused_start(words, while_open=None):
+    """Start the app on a data folder that it can't use; the text of its message."""
+    app = subprocess.Popen([str(EXE)], creationflags=subprocess.DETACHED_PROCESS)
+    box = wait("message about the data folder", 60, dialogs)[0]
+    text = box_text(box)
+    if words not in text or app_windows():
+        fail(f"expected only a message with {words!r}, saw {text!r}, {windows()}")
+    if while_open:
+        while_open()
+    send(box, WM_CLOSE)
+    wait("end of every Transcribey.exe", 60, lambda: ended(app))
+    return text
+
+
+def start_beside_the_message():
+    run([str(EXE)], 12)  # less than the app waits for a copy that it can't show
+    if len(dialogs()) != 1:
+        fail(f"expected the one message after a second start, saw {windows()}")
+
+
 def folder_in_use():
     """Another program holds the lock of the data folder."""
     import msvcrt
@@ -434,17 +456,37 @@ def folder_in_use():
     try:
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         try:
-            app = subprocess.Popen([str(EXE)], creationflags=subprocess.DETACHED_PROCESS)
-            box = wait("message about the data folder", 60, dialogs)[0]
-            text = box_text(box)
-            if "already using" not in text or app_windows():
-                fail(f"expected only a message about the folder, saw {text!r}, {windows()}")
-            send(box, WM_CLOSE)
-            wait("end of every Transcribey.exe", 60, lambda: ended(app))
+            text = refused_start("already using", start_beside_the_message)
+            if "--data" in text:
+                fail(f"the message names an option that the app does not have: {text!r}")
         finally:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         os.close(fd)
+
+
+def file_in_use(name):
+    """Another program has a file of the data folder open and shares it with nobody."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # GENERIC_READ, no sharing, OPEN_EXISTING
+    handle = kernel32.CreateFileW(str(DATA / name), 0x80000000, 0, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:  # INVALID_HANDLE_VALUE
+        fail(f"{name} could not be opened: error {ctypes.get_last_error()}")
+    try:
+        refused_start(name)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def screenshot(path):
@@ -552,6 +594,18 @@ def split_speakers(tmp):
     )
     if not first or not second or first & second:
         fail(f"the two voices are not told apart: {first} and {second}")
+
+
+def speex(tmp):
+    clip = tmp / "speex.ogg"
+    write_speex(clip)
+    rid = upload(clip)
+    length = next(r["duration"] for r in api("/api/state")["recordings"] if r["id"] == rid)
+    if length is None or abs(length - 3) > 0.1:
+        fail(f"the 3 s Speex file has the length {length}")
+    reply = api("/api/recording/remove", {"id": rid})
+    if not reply.get("ok"):
+        fail(f"the Speex recording was not removed: {reply}")
 
 
 def screen_source():
@@ -687,8 +741,7 @@ def install(setup, tmp):
         str(p)
         for p in PROGRAM.rglob("*")
         if (name := p.name.lower()).startswith(("cublas", "cudnn", "cudart", "nvidia"))
-        or "sherpa" in name
-        or "nemotron" in name
+        or any(word in name for word in ("sherpa", "nemotron", "onnxruntime", "x264", "x265"))
         or name in ("model.bin", "model.onnx")
     ]
     if unwanted:
@@ -830,6 +883,9 @@ def test(setup, tmp, shot, percent):
     for kind in ("txt", "srt"):  # a second save in one window can fail on its own
         save_export(tmp / f"saved.{kind}")
 
+    step("Speex")
+    speex(tmp)
+
     step("split speakers")
     split_speakers(tmp)
 
@@ -904,6 +960,14 @@ def test(setup, tmp, shot, percent):
 
     step("data folder in use by another program")
     folder_in_use()
+
+    step("data file that another program keeps to itself")
+    project = DATA / "project.json"
+    content = project.read_bytes()
+    for name in (project.name, "transcribey.lock"):
+        file_in_use(name)
+    if project.read_bytes() != content or list(DATA.glob("project.broken-*.json")):
+        fail("the project file was changed or set aside")
 
     step("close with an unsaved edit")
     app, seconds = start()
