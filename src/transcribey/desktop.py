@@ -19,6 +19,7 @@ from .project import Project, remove_split_audio
 TITLE = "Transcribey"  # also the mutex name, which installer.iss names as AppMutex
 PORT = 48765  # fixed, because the page's localStorage belongs to the port
 SAVE_SECONDS = 2
+WAIT_SECONDS = 15  # for another copy that is starting or closing
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 MB_OKCANCEL, MB_YESNO, MB_ICONWARNING = 0x1, 0x4, 0x30
 MB_DEFBUTTON2, MB_TASKMODAL = 0x100, 0x2000
@@ -46,27 +47,53 @@ def _convert(argv):
         sys.exit(1)
 
 
-def _already_running():
-    """Whether another copy holds the mutex. This one then holds it until the process ends."""
+def _take_mutex():
+    """Whether this is now the only copy. The handle then stays open until the process ends."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-    kernel32.CreateMutexW(None, False, TITLE)
-    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.CreateMutexW(None, False, TITLE)
+    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+        return True
+    kernel32.CloseHandle(handle)  # or this process keeps the mutex alive itself
+    return False
 
 
 def _show_other():
+    """Bring the other copy's window to the front; False when it shows none."""
     user32 = ctypes.WinDLL("user32")
-    user32.FindWindowW.restype = ctypes.c_void_p
-    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-    for function in (user32.IsIconic, user32.SetForegroundWindow):
+    user32.FindWindowExW.restype = ctypes.c_void_p
+    user32.FindWindowExW.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_wchar_p] * 2
+    user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    for function in (user32.IsWindowVisible, user32.IsIconic, user32.SetForegroundWindow):
         function.argtypes = [ctypes.c_void_p]
     user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    hwnd = user32.FindWindowW(None, TITLE)
-    if hwnd:
-        if user32.IsIconic(hwnd):  # restoring a maximized window would shrink it
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        user32.SetForegroundWindow(hwnd)
+    kind = ctypes.create_unicode_buffer(256)
+    hwnd = user32.FindWindowExW(None, None, None, TITLE)
+    while hwnd:
+        user32.GetClassNameW(hwnd, kind, 256)
+        # a folder window or a message box can have the same title
+        if kind.value.startswith("WindowsForms") and user32.IsWindowVisible(hwnd):
+            if user32.IsIconic(hwnd):  # restoring a maximized window would shrink it
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return True
+        hwnd = user32.FindWindowExW(None, hwnd, None, TITLE)
+    return False
+
+
+def _only_copy():
+    """True when this copy is to start; else the other one is shown, or the user is told."""
+    end = time.monotonic() + WAIT_SECONDS
+    while not _take_mutex():
+        if _show_other():
+            return False
+        if time.monotonic() > end:
+            _message("Transcribey is still starting or closing. Try again in a moment.", 0)
+            return False
+        time.sleep(0.2)
+    return True
 
 
 def _message(text, flags):
@@ -95,10 +122,13 @@ def listen(project, job):
 
 
 def close_handler(window, job, downloads):
-    """The window's closing event: False keeps the window open."""
+    """What to do when the window is about to close: False keeps it open."""
     confirmed = False
 
     def destroy_later():
+        # a name saves when its field loses focus; run_js waits for the page, so not on this thread
+        blur = ("document.activeElement?.blur()",)
+        threading.Thread(target=window.run_js, args=blur, daemon=True).start()
         time.sleep(SAVE_SECONDS)
         window.destroy()
 
@@ -121,7 +151,22 @@ def close_handler(window, job, downloads):
     return closing
 
 
+def form_closing(closing):
+    """A FormClosing handler. pywebview's own closing event hides why the window closes."""
+
+    def handle(sender, args):
+        # a shutdown or log-off must not wait; the second reason follows it
+        if args.CloseReason.ToString() in ("WindowsShutDown", "ApplicationExitCall"):
+            return
+        if not closing():
+            args.Cancel = True
+
+    return handle
+
+
 def run(webview, data):
+    # TODO: remove when the app can download the NVIDIA files, which the package does not hold
+    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     transcribe.add_nvidia_dll_dirs()
     project = Project(data)
     job = transcribe.Job(project)
@@ -137,7 +182,12 @@ def run(webview, data):
             min_size=(480, 600),
             text_select=True,
         )
-        window.events.closing += close_handler(window, job, httpd.installs)
+        closing = form_closing(close_handler(window, job, httpd.installs))
+
+        def watch_closing():
+            window.native.FormClosing += closing
+
+        window.events.before_show += watch_closing  # the native window exists and is not shown
         webview.settings["ALLOW_DOWNLOADS"] = True  # the exports are downloads
         webview.start(
             gui="edgechromium", private_mode=False, storage_path=str(project.dir / "window")
@@ -153,8 +203,8 @@ def main():
     multiprocessing.freeze_support()
     if sys.argv[1:2] == ["--convert"]:
         return _convert(sys.argv[2:])
-    if _already_running():
-        return _show_other()
+    if not _only_copy():
+        return
     import webview
 
     if not _has_webview2():

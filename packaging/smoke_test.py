@@ -1,13 +1,18 @@
 """Install the setup file, test the installed app, and uninstall it. Windows only; run it on a
 computer without Transcribey: python packaging/smoke_test.py SETUP.exe"""
 
+import base64
 import ctypes
 import json
 import os
+import socket
+import statistics
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 import wave
 from ctypes import wintypes
@@ -29,6 +34,12 @@ SPEECH = (
     "Today we are testing the transcription of spoken English."
 )
 WM_CLOSE, WM_COMMAND, IDYES, IDNO = 0x10, 0x111, 6, 7
+WM_QUERYENDSESSION, WM_ENDSESSION, SMTO_ABORTIFHUNG = 0x11, 0x16, 0x2
+DEVTOOLS, DEBUG = "http://127.0.0.1:9222/json", "--remote-debugging-port=9222"
+POLICY = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+USABLE = (
+    'document.title === "Transcribey" && document.querySelector("#modelRows")?.children.length > 0'
+)
 DIALOG = "#32770"
 web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -42,7 +53,7 @@ def fail(text):
     sys.exit(1)
 
 
-def wait(what, seconds, check):
+def wait(what, seconds, check, pause=0.5):
     """The first true value of check()."""
     end, seen = time.time() + seconds, None
     while time.time() < end:
@@ -55,7 +66,7 @@ def wait(what, seconds, check):
             error = None
         if seen:
             return seen
-        time.sleep(0.5)
+        time.sleep(pause)
     fail(f"no {what} after {seconds} s; last seen: {error or seen!r}")
 
 
@@ -127,6 +138,119 @@ def transcribe(rid):
         fail(f"transcription did not start: {reply}")
 
 
+def evaluate(url, expression):
+    """The value of a JavaScript expression in the page, through its DevTools WebSocket."""
+    address = urllib.parse.urlsplit(url)
+    with socket.create_connection((address.hostname, address.port), timeout=10) as sock:
+        reply = sock.makefile("rb")
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall(
+            f"GET {address.path} HTTP/1.1\r\nHost: {address.netloc}\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n".encode()
+        )
+        if b" 101 " not in reply.readline():
+            raise OSError("no WebSocket")
+        while reply.readline().strip():
+            pass
+        params = {"expression": expression, "returnByValue": True}
+        text = json.dumps({"id": 1, "method": "Runtime.evaluate", "params": params}).encode()
+        size = len(text)
+        length = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack(">H", size)
+        mask = os.urandom(4)
+        sock.sendall(b"\x81" + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(text)))
+        while True:
+            head = reply.read(2)
+            if len(head) < 2 or head[0] & 0x0F == 8:
+                raise OSError("the WebSocket closed")
+            size = head[1] & 0x7F
+            if size > 125:
+                size = int.from_bytes(reply.read(2 if size == 126 else 8), "big")
+            answer = json.loads(reply.read(size))
+            if answer.get("id") == 1:
+                return answer["result"]["result"].get("value")
+
+
+def usable():
+    """Whether the window's page has drawn its data."""
+    with web.open(DEVTOOLS, timeout=5) as reply:
+        pages = json.load(reply)
+    for page in pages:
+        if page["url"].startswith(URL) and page["title"] == "Transcribey":
+            return evaluate(page["webSocketDebuggerUrl"], USABLE)
+
+
+def allow_debugging(allow):
+    """An elevated process, as on a CI runner, takes WebView2 flags from HKLM only."""
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    import winreg
+
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, POLICY) as key:
+        if allow:
+            winreg.SetValueEx(key, EXE.name, 0, winreg.REG_SZ, DEBUG)
+        else:
+            winreg.DeleteValue(key, EXE.name)
+
+
+def start(env=()):
+    """The running app, once its window is usable, and the seconds that took."""
+    env = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": DEBUG, **dict(env)}
+    began = time.monotonic()
+    # no console and no standard streams, as when started from the Start menu
+    app = subprocess.Popen([str(EXE)], env=env, creationflags=subprocess.DETACHED_PROCESS)
+    wait("usable window", 90, usable, pause=0.1)
+    seconds = time.monotonic() - began
+    print(f"usable after {seconds:.2f} s", flush=True)
+    wait("window titled Transcribey", 30, app_windows)
+    return app, seconds
+
+
+def ended(app):
+    return app.poll() is not None and not pids()
+
+
+def quiet_end(app):
+    """The app ends, and asks nothing on the way."""
+
+    def check():
+        if dialogs():
+            fail("a question appeared")
+        return ended(app)
+
+    wait("end of every Transcribey.exe", 60, check)
+
+
+def close(app):
+    send(app_windows()[0], WM_CLOSE)
+    quiet_end(app)
+
+
+def ask_window(hwnd, message, value=0):
+    """Send a message and wait for the window's answer; (answered, result)."""
+    result = ctypes.c_size_t()
+    answered = ctypes.windll.user32.SendMessageTimeoutW(
+        wintypes.HWND(hwnd), message, value, 0, SMTO_ABORTIFHUNG, 10_000, ctypes.byref(result)
+    )
+    return bool(answered), result.value
+
+
+def screenshot(path):
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+        "$s = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
+        "$i = New-Object System.Drawing.Bitmap $s.Width, $s.Height; "
+        "[System.Drawing.Graphics]::FromImage($i).CopyFromScreen("
+        "$s.Location, [System.Drawing.Point]::Empty, $s.Size); "
+        "$i.Save($env:PNG)"
+    )
+    shot = run(
+        ["powershell", "-NoProfile", "-Command", script], 60, env={**os.environ, "PNG": str(path)}
+    )
+    if shot.returncode:
+        print(f"no screenshot: {shot.stderr[-500:]}", flush=True)
+
+
 def installed_model():
     item = api("/api/installs")["items"]["small"]
     if item["phase"] in ("error", "cancelled"):
@@ -143,7 +267,7 @@ def finished():
     return True
 
 
-def test(setup, tmp):
+def test(setup, tmp, shot):
     step("install")
     log = tmp / "setup.log"
     result = run([str(setup), *SILENT, "/SP-", f"/LOG={log}"], 600)
@@ -153,16 +277,20 @@ def test(setup, tmp):
     for path in (EXE, SHORTCUT):
         if not path.is_file():
             fail(f"{path} is missing")
+    program = EXE.read_bytes()
+    header = struct.unpack_from("<I", program, 0x3C)[0]
+    subsystem = struct.unpack_from("<H", program, header + 92)[0]
+    if subsystem != 2:
+        fail(f"{EXE.name} is not a GUI program: subsystem {subsystem}")
 
-    step("start")
-    # no console and no standard streams, as when started from the Start menu
-    app = subprocess.Popen([str(EXE)], creationflags=subprocess.DETACHED_PROCESS)
-    env = wait("answer from the app", 90, lambda: api("/api/state"))["env"]
-    if not env["engine"]:
-        fail(f"the speech engine does not load: {env}")
-
-    step("window")
-    wait("window titled Transcribey", 60, app_windows)
+    step("first start: the window shows the page")
+    app, first = start()
+    state = api("/api/state")
+    if not state["env"]["engine"]:
+        fail(f"the speech engine does not load: {state['env']}")
+    ctypes.windll.user32.SetForegroundWindow(wintypes.HWND(app_windows()[0]))
+    time.sleep(1)  # the screen is painted a moment after the page is drawn
+    screenshot(shot)
 
     step("second copy")
     run([str(EXE)], 60)
@@ -216,7 +344,9 @@ def test(setup, tmp):
     with wave.open(str(speech)) as once, wave.open(str(long), "wb") as many:
         many.setparams(once.getparams())
         many.writeframes(once.readframes(once.getnframes()) * 100)
-    transcribe(upload(long))
+    long_rid = upload(long)
+    transcribe(long_rid)
+    kept = {r["id"] for r in api("/api/state")["recordings"]}
     main = app_windows()[0]
     for answer in (IDNO, IDYES):
         if not api("/api/status")["running"]:
@@ -231,7 +361,49 @@ def test(setup, tmp):
                 fail("answering No closed the app")
 
     step("no process is left")
-    wait("end of every Transcribey.exe", 60, lambda: app.poll() is not None and not pids())
+    wait("end of every Transcribey.exe", 60, lambda: ended(app))
+
+    step("open again, offline")
+    nowhere = "http://127.0.0.1:9"  # nothing listens here, so every download of the app fails
+    app, seconds = start({"HTTP_PROXY": nowhere, "HTTPS_PROXY": nowhere})
+    times = [seconds]
+    state = api("/api/state")
+    found = {r["id"] for r in state["recordings"]}
+    if found != kept:
+        fail(f"expected the recordings {kept}, found {found}")
+    small = next(m for m in state["env"]["models"] if m["name"] == "small")
+    if small["state"] != "installed":
+        fail(f"the model did not stay: {small}")
+    downloads = api("/api/installs")["items"]
+    if downloads:
+        fail(f"a download started: {downloads}")
+    transcribe(rid)
+    wait("finished transcription", 600, finished)
+    close(app)
+
+    step("start and close again")
+    app, seconds = start()
+    times.append(seconds)
+    close(app)
+
+    step("log off while a transcription runs")
+    app, seconds = start()
+    times.append(seconds)
+    transcribe(long_rid)
+    main = app_windows()[0]
+    answer = ask_window(main, WM_QUERYENDSESSION)
+    if not all(answer) or dialogs():
+        fail(f"the app held up the log-off: answered and result {answer}, {windows()}")
+    if not api("/api/status")["running"]:
+        fail("the transcription ended before the log-off")
+    ask_window(main, WM_ENDSESSION, 1)  # the app may end before it answers
+    quiet_end(app)
+
+    print(
+        f"seconds until usable: first start {first:.2f}; later starts "
+        f"{', '.join(f'{t:.2f}' for t in times)}; median {statistics.median(times):.2f}",
+        flush=True,
+    )
 
     step("uninstall")
     project = DATA / "project.json"
@@ -246,13 +418,20 @@ def main():
         sys.exit(__doc__)
     if PROGRAM.exists() or DATA.exists() or pids():
         fail(f"Transcribey is already on this computer ({PROGRAM}, {DATA})")
+    setup = Path(sys.argv[1]).resolve()
+    shot = setup.parent / "window.png"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         try:
-            test(Path(sys.argv[1]).resolve(), Path(tmp))
+            allow_debugging(True)
+            test(setup, Path(tmp), shot)
         except BaseException:
             print(f"windows: {windows()}; processes: {pids()}", flush=True)
+            if not shot.exists():
+                screenshot(shot)
             run(["taskkill", "/F", "/T", "/IM", "Transcribey.exe"], 30)
             raise
+        finally:
+            allow_debugging(False)
     print("All steps passed.")
 
 

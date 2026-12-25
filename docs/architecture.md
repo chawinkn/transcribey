@@ -263,14 +263,20 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   the engine's process. `--convert SRC DST` only runs `convert_weights`, and exits with 1 and a
   traceback on failure, because an unhandled exception would open a dialog.
 - One copy runs at a time: a named mutex, which the installer checks as `AppMutex`. A second start
-  brings the first window to the front.
+  brings the first window to the front. While the first copy shows no window (it starts or closes),
+  the second one waits up to `WAIT_SECONDS`, takes over if the mutex comes free, and else says so.
+- It sets `CUDA_VISIBLE_DEVICES=-1`, because the package holds no NVIDIA files.
 - Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
   `localStorage` survives, or any free port when that is taken.
 - The window is pywebview with WebView2. Without WebView2, a message box links to its download.
-- Closing asks first while a job or a download runs. A confirmed close hides the window for
-  `SAVE_SECONDS`, so the page can save the last edit, and then destroys it.
+- Closing asks first while a job or a download runs. A confirmed close hides the window, takes the
+  focus from the field in use so that its name saves, waits `SAVE_SECONDS` for the page to save, and
+  then destroys the window. The handler is on the form's `FormClosing`, so that a Windows shutdown
+  or log-off closes at once.
 - `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
   in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
-  setup file, which leaves the data folder alone on uninstall. `smoke_test.py` installs, tests, and
-  uninstalls it. `.github/workflows/windows.yml` runs all of this, and drafts a release on a `v*`
-  tag.
+  setup file, which leaves the data folder alone on uninstall.
+- `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), opens
+  it again offline to check that the data and the downloaded model are reused, times each start, logs
+  off under a running job, and uninstalls it. `.github/workflows/windows.yml` runs all of this, fails
+  when the setup file is over 80 MB, and drafts a release on a `v*` tag.

@@ -13,7 +13,15 @@ a = Analysis(
     + collect_data_files("faster_whisper"),
     binaries=collect_dynamic_libs("ctranslate2"),
     hiddenimports=["ctranslate2.converters.transformers"],
-    excludes=["torch", "transformers", "tkinter"],
+    excludes=[
+        "torch",
+        "transformers",
+        "tkinter",
+        "hf_xet",  # huggingface_hub downloads over HTTPS without it
+        "setuptools",
+        "sqlite3",  # only filelock's read-write lock uses it, and the app takes no such lock
+        "_sqlite3",
+    ],
 )
 
 

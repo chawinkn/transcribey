@@ -3,6 +3,7 @@ import os
 import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
@@ -44,9 +45,20 @@ class RunTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         webview, seen = mock.MagicMock(), {}
         webview.settings = {}
+        window = webview.create_window.return_value
+        form_closing = window.native.FormClosing
+        hooks = []
+        window.events.before_show.__iadd__.side_effect = lambda hook: hooks.append(hook)
+        for patcher in (
+            mock.patch.dict(os.environ),
+            mock.patch.object(desktop.server, "stop_work", wraps=desktop.server.stop_work),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         def start(**kw):
             url = webview.create_window.call_args.args[1]
+            hooks[0]()  # the native window now exists
             with urllib.request.urlopen(url, timeout=5) as reply:
                 seen.update(url=url, status=reply.status, **kw)
 
@@ -57,6 +69,9 @@ class RunTest(unittest.TestCase):
         self.assertTrue(webview.settings["ALLOW_DOWNLOADS"])
         with self.assertRaises(OSError):
             urllib.request.urlopen(seen["url"], timeout=1)
+        desktop.server.stop_work.assert_called_once()
+        form_closing.__iadd__.assert_called_once()
+        self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "-1")
 
 
 class CloseTest(unittest.TestCase):
@@ -93,11 +108,69 @@ class CloseTest(unittest.TestCase):
         self.window.hide.assert_not_called()
         self.window.destroy.assert_not_called()
 
+    def test_blur_runs_before_the_window_goes_and_its_failure_does_not_matter(self):
+        self.window.run_js.side_effect = RuntimeError("no page")
+        with mock.patch.object(threading, "excepthook"):
+            self.assert_closes()
+        self.window.run_js.assert_called_once_with("document.activeElement?.blur()")
+
+    def args(self, reason):
+        args = mock.Mock(Cancel=False)
+        args.CloseReason.ToString.return_value = reason
+        return args
+
+    def test_a_shutdown_closes_at_once_without_a_question(self):
+        self.job.running = True
+        handle = desktop.form_closing(self.closing)
+        for reason in ("WindowsShutDown", "ApplicationExitCall"):
+            args = self.args(reason)
+            handle(None, args)
+            self.assertFalse(args.Cancel)
+        desktop._message.assert_not_called()
+        self.window.hide.assert_not_called()
+
+    def test_any_other_close_can_be_refused(self):
+        self.job.running = True
+        desktop._message.return_value = 7  # IDNO
+        # what Windows Forms reports for the close button and for a WM_CLOSE from outside
+        for reason in ("UserClosing", "TaskManagerClosing"):
+            args = self.args(reason)
+            desktop.form_closing(self.closing)(None, args)
+            self.assertTrue(args.Cancel)
+
     def test_yes_closes_while_something_runs(self):
         self.job.running = True
         desktop._message.return_value = desktop.IDYES
         self.assert_closes()
         desktop._message.assert_called_once()
+
+
+class OnlyCopyTest(unittest.TestCase):
+    def only_copy(self, mutex, shown, wait=5):
+        fakes = {
+            "_take_mutex": mock.Mock(side_effect=mutex),
+            "_show_other": mock.Mock(return_value=shown),
+            "_message": mock.Mock(),
+            "WAIT_SECONDS": wait,
+        }
+        with mock.patch.multiple(desktop, **fakes), mock.patch.object(desktop.time, "sleep"):
+            return desktop._only_copy(), fakes["_show_other"], fakes["_message"]
+
+    def test_a_visible_first_copy_is_shown(self):
+        start, show, message = self.only_copy([False], True)
+        self.assertFalse(start)
+        show.assert_called_once()
+        message.assert_not_called()
+
+    def test_a_copy_that_finishes_closing_makes_way(self):
+        start, _, message = self.only_copy([False, False, True], False)
+        self.assertTrue(start)
+        message.assert_not_called()
+
+    def test_a_copy_that_stays_windowless_gives_a_message(self):
+        start, _, message = self.only_copy(lambda: False, False, wait=0)
+        self.assertFalse(start)
+        self.assertIn("still starting or closing", message.call_args.args[0])
 
 
 class ConvertModeTest(unittest.TestCase):

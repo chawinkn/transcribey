@@ -55,6 +55,8 @@ Your recordings, transcripts, and models are in `%LOCALAPPDATA%\Transcribey`. Un
 
 The Windows app uses the processor for now, even if you have an NVIDIA graphics card.
 
+The app has no password, so other people who are signed in to the same computer at the same time can open its address and read your transcripts.
+
 ### Option 2: Docker
 
 Prerequisites: [Docker](https://docs.docker.com/get-docker/), plus an NVIDIA GPU with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) for GPU acceleration.
