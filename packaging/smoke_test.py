@@ -8,6 +8,7 @@ import base64
 import ctypes
 import json
 import os
+import shutil
 import socket
 import statistics
 import struct
@@ -302,6 +303,30 @@ def finished():
     return True
 
 
+def nvidia_files(rid):
+    """With the files of check_nvidia.py in place, the engine's process loads them, and the app
+    can still delete them. NVIDIA_FILES names the data folder that holds them."""
+    source = os.environ.get("NVIDIA_FILES")
+    if not source:
+        return
+    step("NVIDIA files")
+    offer = api("/api/state")["env"]["nvidia"]["state"]
+    if offer:
+        fail(f"a computer without a card is offered the NVIDIA files: {offer!r}")
+    shutil.copytree(Path(source, "nvidia"), DATA / "nvidia")
+    if api("/api/state")["env"]["nvidia"]["state"] != "installed":
+        fail("the app does not see the NVIDIA files")
+    transcribe(rid)
+    wait("finished transcription", 600, finished)
+    held = run(["tasklist", "/m", "cublas64_12.dll"], 60).stdout
+    if "Transcribey.exe" not in held:
+        fail(f"the app did not load the NVIDIA files: {held}")
+    reply = api("/api/install/remove", {"name": "nvidia"})
+    left = [p.name for p in (DATA / "nvidia", *DATA.glob(".part-*")) if p.exists()]
+    if not reply.get("ok") or left:
+        fail(f"the NVIDIA files were not deleted: {reply}, {left}")
+
+
 def test(setup, tmp, shot):
     step("install")
     log = tmp / "setup.log"
@@ -372,6 +397,8 @@ def test(setup, tmp, shot):
     text = api("/export.txt").lower()
     if not all(word in text for word in ("fox", "dog", "english")):
         fail(f"unexpected transcript: {text!r}")
+
+    nvidia_files(rid)
 
     step("convert")
     source, converted = tmp / "tiny", tmp / "converted"

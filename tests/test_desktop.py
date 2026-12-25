@@ -71,7 +71,6 @@ class RunTest(unittest.TestCase):
             urllib.request.urlopen(seen["url"], timeout=1)
         desktop.server.stop_work.assert_called_once()
         form_closing.__iadd__.assert_called_once()
-        self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "-1")
 
 
 class CloseTest(unittest.TestCase):

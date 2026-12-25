@@ -6,11 +6,13 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
-from . import diarize, fetch, install_diarizer, models
+from . import diarize, fetch, install_diarizer, models, nvidia
 
 DIARIZER = "diarizer"
+NVIDIA = "nvidia"
 PART = ".part-"
 SPARE = 200_000_000
 STALE = 3600  # seconds without a write before a leftover is nobody's
@@ -61,6 +63,10 @@ class Installs:
                 if state == "unsupported":
                     return "Speaker splitting is not available for this computer"
                 total = diarize.SIZE
+            elif name == NVIDIA:
+                state, total = nvidia.state(self.data), nvidia.SIZE
+                if state not in ("installed", "missing"):
+                    return "The NVIDIA files are not for this computer"
             else:
                 model = models.MODEL_INFO.get(name)
                 if not model:
@@ -80,7 +86,7 @@ class Installs:
 
     def cancel(self, name):
         """Stop a download or take it out of the line; why not, or None."""
-        if name != DIARIZER and name not in models.MODEL_INFO:
+        if name not in (DIARIZER, NVIDIA) and name not in models.MODEL_INFO:
             return "Unknown model"
         with self._lock:
             item = self._items.get(name)
@@ -90,7 +96,9 @@ class Installs:
                     item["phase"] = "cancelled"
 
     def remove(self, name):
-        """Delete a model from the data folder; why not, or None."""
+        """Delete a model or the NVIDIA files from the data folder; why not, or None."""
+        if name == NVIDIA:
+            return self._remove_nvidia()
         if name not in models.MODEL_INFO:
             return "Unknown model"
         with self._lock:
@@ -110,6 +118,21 @@ class Installs:
             _discard(aside)
             self._items.pop(name, None)
 
+    def _remove_nvidia(self):
+        with self._lock:
+            if self._in_line(NVIDIA):
+                return "Stop the download first"
+            files = nvidia.folder(self.data)
+            aside = self.data / f"{PART}{NVIDIA}-removed"
+            _discard(aside)
+            try:
+                if not self.job.unless_busy(lambda: files.rename(aside)):
+                    return "Stop the transcription first"
+            except OSError as e:
+                return f"Could not delete the NVIDIA files. Close Transcribey and try again: {e}"
+            _discard(aside)
+            self._items.pop(NVIDIA, None)
+
     def close(self):
         with self._lock:
             for item in self._items.values():
@@ -127,7 +150,8 @@ class Installs:
         """Remove what a killed download or delete left behind. Another copy of the app may share
         the folder, so what it still writes to stays."""
         parts = (self.data / "models").glob(PART + "*")
-        for left in [*parts, *self.data.glob(f"{PART}{DIARIZER}-*")]:
+        others = (p for n in (DIARIZER, NVIDIA) for p in self.data.glob(f"{PART}{n}-*"))
+        for left in [*parts, *others]:
             try:
                 written = max(p.lstat().st_mtime for p in (left, *left.rglob("*")))
             except OSError:  # it changes under us: someone is working in it
@@ -149,6 +173,8 @@ class Installs:
             try:
                 if name == DIARIZER:
                     self._diarizer(item)
+                elif name == NVIDIA:
+                    self._nvidia(item)
                 else:
                     self._model(name, item)
             except fetch.Cancelled:
@@ -180,6 +206,31 @@ class Installs:
             cancelled=item["stop"].is_set,
             prefix=PART + DIARIZER + "-",
         )
+
+    def _nvidia(self, item):
+        self.data.mkdir(parents=True, exist_ok=True)
+        _check_space(self.data, nvidia.NEED)
+        with tempfile.TemporaryDirectory(dir=self.data, prefix=f"{PART}{NVIDIA}-") as tmp:
+            package, new = Path(tmp) / "package.whl", Path(tmp) / "new"
+            fetch.download(
+                nvidia.URL,
+                package,
+                sha256=nvidia.SHA256,
+                size=nvidia.SIZE,
+                on_progress=lambda got, total: self._progress(item, got, total),
+                cancelled=item["stop"].is_set,
+            )
+            new.mkdir()
+            with zipfile.ZipFile(package) as archive:
+                for file, (member, _) in nvidia.FILES.items():
+                    with archive.open(member) as src, open(new / file, "wb") as dst:
+                        while chunk := src.read(1 << 20):
+                            if item["stop"].is_set():
+                                raise fetch.Cancelled()
+                            dst.write(chunk)
+            final = nvidia.folder(self.data)
+            _discard(final)  # only an incomplete folder can be here
+            new.rename(final)
 
     def _model(self, name, item):
         model = models.MODEL_INFO[name]
