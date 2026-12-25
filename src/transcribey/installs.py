@@ -16,7 +16,7 @@ NVIDIA = "nvidia"
 PART = ".part-"
 SPARE = 200_000_000
 STALE = 3600  # seconds without a write before a leftover is nobody's
-ACTIVE = ("waiting", "downloading", "checking", "converting")
+ACTIVE = ("waiting", "downloading", "checking", "unpacking", "converting")
 
 
 def _discard(path):
@@ -196,6 +196,10 @@ class Installs:
         with self._lock:
             item.update(got=got, total=total, phase="checking" if got >= total else "downloading")
 
+    def _unpacking(self, item, got, total):
+        with self._lock:
+            item.update(got=got, total=total, phase="unpacking")
+
     def _diarizer(self, item):
         self.data.mkdir(parents=True, exist_ok=True)
         _check_space(self.data, diarize.NEED)
@@ -205,6 +209,7 @@ class Installs:
             on_progress=lambda got, total: self._progress(item, got, total),
             cancelled=item["stop"].is_set,
             prefix=PART + DIARIZER + "-",
+            on_unpack=lambda got, total: self._unpacking(item, got, total),
         )
 
     def _nvidia(self, item):
@@ -221,6 +226,8 @@ class Installs:
                 cancelled=item["stop"].is_set,
             )
             new.mkdir()
+            written, total = 0, sum(size for _, size in nvidia.FILES.values())
+            self._unpacking(item, written, total)
             with zipfile.ZipFile(package) as archive:
                 for file, (member, _) in nvidia.FILES.items():
                     with archive.open(member) as src, open(new / file, "wb") as dst:
@@ -228,6 +235,8 @@ class Installs:
                             if item["stop"].is_set():
                                 raise fetch.Cancelled()
                             dst.write(chunk)
+                            written += len(chunk)
+                            self._unpacking(item, written, total)
             final = nvidia.folder(self.data)
             _discard(final)  # only an incomplete folder can be here
             new.rename(final)

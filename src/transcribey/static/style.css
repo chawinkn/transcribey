@@ -1413,9 +1413,15 @@ dialog .row {
   .newtag {
     animation: none;
   }
+  /* a fade instead of the sweep: nothing moves, and the bar still does not look stuck */
   progress:not([value]) {
-    animation: none;
-    background-image: none;
+    background-size: 100% 100%;
+    animation: fade 1.6s ease-in-out infinite alternate;
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0.3;
   }
 }
 .playbar {

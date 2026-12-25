@@ -4,7 +4,10 @@ Run: python -m transcribey.install_diarizer [--data DIR]
 """
 
 import argparse
+import bz2
+import contextlib
 import http.client
+import io
 import os
 import posixpath
 import re
@@ -12,6 +15,7 @@ import shutil
 import signal
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 from . import diarize, fetch
@@ -64,6 +68,116 @@ def _copy(tar, member, dest):
         shutil.copyfileobj(src, out, 1 << 20)
 
 
+class _Arriving(io.RawIOBase):
+    """A file that is still being downloaded, read as a whole one: a read waits for its bytes."""
+
+    def __init__(self, path, cancelled):
+        super().__init__()
+        self.path, self.cancelled = path, cancelled
+        self.complete = threading.Event()  # no more bytes will come
+        self.broken = False  # what was read so far no longer counts
+        self.furthest = 0
+        self._file = None
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        return self._file.seek(offset, whence) if self._file else 0
+
+    def tell(self):
+        return self._file.tell() if self._file else 0
+
+    def readinto(self, buffer):
+        while True:
+            _check(self.cancelled)
+            if self.broken:
+                raise OSError("the download started again")
+            complete = self.complete.is_set()  # before the read, so the last bytes are not missed
+            if not self._file and self.path.exists():
+                self._file = open(self.path, "rb", buffering=0)
+            got = self._file.readinto(buffer) if self._file else 0
+            if got:
+                self.furthest = max(self.furthest, self._file.tell())
+            if got or complete:
+                return got
+            self.complete.wait(0.02)
+
+    def close(self):
+        if self._file:
+            self._file.close()
+        super().close()
+
+
+class _Unpacking:
+    """One archive into its own folder, in a thread that can start before the download ends."""
+
+    def __init__(self, archive, folder, unpack, cancelled, complete=False):
+        self.archive, self.folder, self.unpack = archive, folder, unpack
+        self.cancelled, self.error = cancelled, None
+        self.source = _Arriving(archive, cancelled)
+        if complete:
+            self.source.complete.set()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            with self.source:
+                self.unpack(self.source, self.folder)
+        except BaseException as e:  # raised again, or retried, by the installing thread
+            self.error = e
+
+    def restart(self):
+        self.source.broken = True
+
+    def alive(self, wait=0.0):
+        self._thread.join(wait)
+        return self._thread.is_alive()
+
+    def stop(self):
+        self.source.broken = True
+        self.source.complete.set()
+        self._thread.join()
+
+    def again(self):
+        """Over, from the downloaded and checked file."""
+        shutil.rmtree(self.folder, ignore_errors=True)
+        return _Unpacking(self.archive, self.folder, self.unpack, self.cancelled, complete=True)
+
+
+def _finish(jobs, on_unpack, cancelled):
+    """Wait for every archive. on_unpack(got, total) counts the bytes of the archives read."""
+    sizes = [job.archive.stat().st_size for job in jobs]
+    retried = set()
+    while True:
+        alive = [job.alive(0.1) for job in jobs]
+        _check(cancelled)
+        for i, job in enumerate(jobs):
+            if not alive[i] and job.error:
+                if i in retried:
+                    raise job.error
+                # it read a download that started again, or failed for good: the whole file says
+                retried.add(i)
+                jobs[i] = job.again()
+                alive[i] = True
+        if on_unpack:
+            read = (job.source.furthest if a else n for job, a, n in zip(jobs, alive, sizes))
+            on_unpack(sum(read), sum(sizes))
+        if not any(alive):
+            return
+
+
+@contextlib.contextmanager
+def _tar(source):
+    """The members of a .tar.bz2 in order, decompressing it only once. source: a path or a file."""
+    with bz2.BZ2File(source) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
+        yield tar
+
+
 def unpack_tool(archive, dest, system):
     """The tool into dest/bin and the libraries it needs beside it."""
     windows = system.startswith("windows")
@@ -71,27 +185,36 @@ def unpack_tool(archive, dest, system):
     lib_folder, lib_name = (
         ("bin", r"[\w.+-]+\.dll") if windows else ("lib", r"libonnxruntime[\w.+-]*")
     )
-    found = set()
-    with tarfile.open(archive, "r:bz2") as tar:
-        for member in tar.getmembers():
+    wanted, links = [], []
+    with _tar(archive) as tar:
+        for member in tar:
             parts = member.name.split("/")
             if len(parts) < 2 or member.isdir():
                 continue
             folder, name = parts[-2], parts[-1]
             if folder == "bin" and name == exe:
-                _copy(tar, member, dest / "bin" / exe)
-                (dest / "bin" / exe).chmod(0o755)
-                found.add("tool")
+                entry = ("tool", dest / "bin" / exe)
             elif folder == lib_folder and re.fullmatch(lib_name, name):
-                _copy(tar, member, dest / lib_folder / name)
-                found.add("library")
-    if found != {"tool", "library"}:
+                entry = ("library", dest / lib_folder / name)
+            else:
+                continue
+            wanted.append(entry)
+            if member.issym() or member.islnk():
+                links.append((member, entry[1]))  # following one goes back in the archive
+            else:
+                _copy(tar, member, entry[1])
+        for member, path in links:
+            _copy(tar, member, path)
+    for kind, path in wanted:
+        if kind == "tool":
+            path.chmod(0o755)
+    if {kind for kind, _ in wanted} != {"tool", "library"}:
         raise OSError("the sherpa-onnx archive does not hold the tool and its libraries")
 
 
 def unpack_model(archive, dest):
-    with tarfile.open(archive, "r:bz2") as tar:
-        for member in tar.getmembers():
+    with _tar(archive) as tar:
+        for member in tar:
             if posixpath.basename(member.name) == "nemotron-3-diarization.onnx":
                 _copy(tar, member, dest / "model.onnx")
                 return
@@ -105,9 +228,10 @@ def _replaceable(folder):
     return (folder / "model.onnx").is_file() or not any(folder.iterdir())
 
 
-def install(data_dir, system, on_progress=None, cancelled=None, prefix="diarizer-"):
+def install(data_dir, system, on_progress=None, cancelled=None, prefix="diarizer-", on_unpack=None):
     """Everything into <data>/diarizer, replacing an earlier install only when complete.
-    on_progress(got, total) counts both downloads together."""
+    on_progress(got, total) counts both downloads together. The archives are unpacked while they
+    download, and on_unpack(got, total) reports what is left to unpack afterwards."""
     data = Path(data_dir).resolve()
     data.mkdir(parents=True, exist_ok=True)
     final = diarize.diarizer_dir(data)
@@ -126,21 +250,44 @@ def install(data_dir, system, on_progress=None, cancelled=None, prefix="diarizer
     with tempfile.TemporaryDirectory(dir=data, prefix=prefix) as tmp:
         tmp = Path(tmp)
         new = tmp / "new"
-        url = TOOL_URL.format(system)
-        _get(url, tmp / "tool.tar.bz2", on_progress and tool_progress, cancelled)
-        print("Unpacking the tool…")
-        unpack_tool(tmp / "tool.tar.bz2", new, system)
-        _check(cancelled)
-        _get(
-            MODEL_URL,
-            tmp / "model.tar.bz2",
-            on_progress and model_progress,
-            cancelled,
-            size=MODEL_SIZE,
-            sha256=MODEL_SHA256,
-        )
-        print("Unpacking the model…")
-        unpack_model(tmp / "model.tar.bz2", new)
+        jobs = []
+        try:
+            for url, name, folder, unpack, progress, expected in (
+                (
+                    TOOL_URL.format(system),
+                    "tool",
+                    new,
+                    lambda f, dest: unpack_tool(f, dest, system),
+                    tool_progress,
+                    {},
+                ),
+                (
+                    MODEL_URL,
+                    "model",
+                    tmp / "model",
+                    unpack_model,
+                    model_progress,
+                    {"size": MODEL_SIZE, "sha256": MODEL_SHA256},
+                ),
+            ):
+                archive = tmp / f"{name}.tar.bz2"
+                job = _Unpacking(archive, folder, unpack, cancelled)
+                jobs.append(job)
+                _get(
+                    url,
+                    archive,
+                    on_progress and progress,
+                    cancelled,
+                    on_restart=job.restart,
+                    **expected,
+                )
+                job.source.complete.set()  # only now: the size and the checksum have passed
+            print("Unpacking…")
+            _finish(jobs, on_unpack, cancelled)
+        finally:
+            for job in jobs:
+                job.stop()
+        (tmp / "model" / "model.onnx").rename(new / "model.onnx")
         _check(cancelled)
         if final.exists():
             final.rename(tmp / "old")

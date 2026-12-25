@@ -23,7 +23,7 @@
   const svg = (size, path) =>
     `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
   const STORE = "transcribey.model",
-    ACTIVE = ["waiting", "downloading", "checking", "converting"],
+    ACTIVE = ["waiting", "downloading", "checking", "unpacking", "converting"],
     TRASH = svg(18, "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"),
     DOWN = svg(16, "M12 4v11M7 11l5 5 5-5M5 20h14"),
     UNVERIFIED =
@@ -270,12 +270,16 @@
     const bar = host.querySelector("progress");
     if (!bar) return;
     const { phase, got, total } = installs[name] || {},
-      step = { checking: "Checking", converting: "Converting" }[phase],
-      pct = !step && total > 0 ? Math.min(100, Math.floor((got / total) * 100)) : null;
+      step = { checking: "Checking", unpacking: "Unpacking", converting: "Converting" }[phase],
+      known = (!step || phase === "unpacking") && total > 0,
+      pct = known ? Math.min(100, Math.floor((got / total) * 100)) : null;
     if (pct === null) bar.removeAttribute("value");
     else bar.value = pct;
     bar.setAttribute("aria-label", `${step || "Downloading"} ${titleOf(name)}`);
-    host.querySelector(".pct").textContent = step || (pct === null ? "Starting" : `${pct}%`);
+    host.querySelector(".pct").textContent =
+      phase === "unpacking"
+        ? `Unpacking the files, ${pct ?? 0}%`
+        : step || (pct === null ? "Starting" : `${pct}%`);
   }
   const focusPart = (host, part) =>
     (
@@ -578,6 +582,7 @@
         if (!ACTIVE.includes(installs[name]?.phase)) continue;
         const title = titleOf(name).replace(/^s/, "S");
         const verb = name === "nvidia" ? "are" : "is";
+        if (item.phase === "unpacking") said.push(`Unpacking the files for ${titleOf(name)}.`);
         if (item.phase === "done") said.push(`${title} ${verb} installed.`);
         const was = name === "nvidia" ? "were" : "was";
         if (item.phase === "error") said.push(`${title} ${was} not installed. ${item.error}`);
