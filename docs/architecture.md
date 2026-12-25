@@ -144,7 +144,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 
 **`WhisperEngine(model_name, prefer_cpu, on_status)`** is only the Whisper side.
 - Loads CUDA float16, then CUDA int8_float16, then CPU int8; `use_cpu()` reloads on the CPU;
-  `available()` is static.
+  `available()` is static, and only looks for `faster_whisper`: loading it takes a second, and only
+  the engine's process needs it.
 - Own PyAV `load_audio`, not faster-whisper's loader.
 - `transcribe(path, language, prompt, clip=None)` returns
   `(seconds, iterator of {start, end, text, conf, no_speech, words})`; the detected language is in

@@ -44,6 +44,8 @@ def add_nvidia_dll_dirs():
 
 
 def cuda_count():
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
+        return 0
     try:
         import ctranslate2
 
@@ -299,11 +301,12 @@ class WhisperEngine:
 
     @staticmethod
     def available():
-        try:
-            import faster_whisper  # noqa: F401
+        # found, not imported: only the engine's process needs it, and the page asks at its start
+        import importlib.util
 
-            return True
-        except Exception:
+        try:
+            return importlib.util.find_spec("faster_whisper") is not None
+        except ValueError:  # a module without a spec is in its place
             return False
 
     def _load(self, prefer_cpu):
