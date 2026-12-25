@@ -10,9 +10,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeEngine, seg, upload, wav
+from helpers import FakeEngine, hold_open, seg, upload, wav
 
-from transcribey import __main__, diarize, server
+from transcribey import __main__, diarize, project, server
 from transcribey.project import Project
 from transcribey.transcribe import (
     Job,
@@ -161,8 +161,20 @@ class ServerTest(unittest.TestCase):
     def test_the_page_is_told_about_an_unreadable_project_file(self):
         self.assertIsNone(self.state()["notice"])
         self.assertIsNone(self.state()["kept_audio"])
+        self.assertIsNone(self.state()["kept_projects"])
         self.srv.project.notice = "kept as project.broken.json"
         self.assertEqual(self.state()["notice"], "kept as project.broken.json")
+
+    def test_a_held_audio_file_is_reported(self):
+        p = self.srv.project
+        upload(p, "a.wav", wav()), upload(p, "b.wav", wav())
+        a, b = [r["id"] for r in p.state()["recordings"]]
+        left = (200, {"ok": True, "left": str(p.dir / "audio")})
+        with mock.patch.object(project, "DELETE_WAIT", 0, create=True):
+            with hold_open({f"{a}.wav", f"{b}.wav"}):
+                self.assertEqual(self.post("/api/recording/remove", {"id": a}), left)
+                self.assertEqual(self.post("/api/reset", {}), left)
+        self.assertEqual(self.post("/api/reset", {}), (200, {"ok": True}))
 
     def test_install_routes(self):
         env = self.state()["env"]

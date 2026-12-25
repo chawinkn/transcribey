@@ -19,7 +19,8 @@ const waiting = new Map(),
 let id = 0,
   buffer = "",
   sessionId,
-  onSave = null; // what happens to a POST /api/lines: null passes it on
+  onSave = null, // what happens to a POST /api/lines: null passes it on
+  onDelete = null; // called with a request that deletes audio, before it is passed on
 function send(method, params = {}) {
   const n = ++id;
   browser.stdio[3].write(`${JSON.stringify({ id: n, method, params, sessionId })}\0`);
@@ -30,8 +31,10 @@ browser.stdio[4].on("data", (data) => {
   buffer = parts.pop();
   for (const m of parts.map((p) => JSON.parse(p))) {
     if (m.method === "Fetch.requestPaused") {
-      const { requestId } = m.params;
-      if (onSave === "fail") send("Fetch.failRequest", { requestId, errorReason: "Failed" });
+      const { requestId, request } = m.params;
+      if (!request.url.endsWith("/api/lines"))
+        Promise.resolve(onDelete?.()).then(() => send("Fetch.continueRequest", { requestId }));
+      else if (onSave === "fail") send("Fetch.failRequest", { requestId, errorReason: "Failed" });
       else if (onSave === "hold") held.push(requestId);
       else send("Fetch.continueRequest", { requestId });
     } else if (waiting.has(m.id)) {
@@ -141,11 +144,27 @@ const scenarios = {
     await until(`${STATE} === "error"`);
     await run(`document.querySelector("#reset").click()`);
     await expect(`document.querySelector("#dlgMsg").textContent.includes("${tmp}/work/audio")`);
+    await expect(`document.querySelector("#dlgMsg").textContent.includes("project.broken-")`);
     await run(`document.querySelector("#dlgOk").click()`);
     await until(`!document.querySelector("#list textarea")`);
     await until(`!document.querySelector("#envBox").textContent.includes("project.broken-")`);
     await expect(`document.querySelector("#saveState").textContent === ""`);
     await expect(`!(${WARNS})`);
+  },
+  async release() {
+    await until(BOX(1));
+    const player = `document.querySelector("#player")`;
+    const seen = [];
+    onDelete = async () => seen.push(await run(`${player}.getAttribute("src")`));
+    for (const button of ["[data-key^=del-]", "#reset"]) {
+      await run(`${player}.src = "/audio/" + document.querySelector("[data-pick]").dataset.pick`);
+      await run(`document.querySelector("${button}").click()`);
+      await run(`document.querySelector("#dlgOk").click()`);
+      await until(`document.querySelector("#dlg").open`);
+      await expect(`document.querySelector("#dlgMsg").textContent.includes("${tmp}/work/audio")`);
+      await run(`document.querySelector("#dlgOk").click()`);
+    }
+    if (seen.join() !== "," || seen.length !== 2) throw new Error(`the player held ${seen}`);
   },
   async notice() {
     await until(`document.body?.classList.contains("ready")`);
@@ -156,7 +175,8 @@ const scenarios = {
 async function main() {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
-  await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/lines" }] });
+  const patterns = ["lines", "reset", "recording/remove"].map((p) => ({ urlPattern: `*/api/${p}` }));
+  await send("Fetch.enable", { patterns });
   await send("Page.navigate", { url });
   await scenarios[scenario]();
 }

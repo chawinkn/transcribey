@@ -165,6 +165,8 @@ class CloseTest(unittest.TestCase):
         self.window.destroy.assert_not_called()
         self.assertEqual(self.window.evaluate_js.call_args.args, (desktop.UNSAVED,))
         self.assertIn("Close anyway?", desktop._message.call_args.args[0])
+        front = 0x10000 | 0x40000  # MB_SETFOREGROUND and MB_TOPMOST
+        self.assertEqual(desktop._message.call_args.args[1] & front, front)
         desktop._message.return_value = desktop.IDYES
         self.assertFalse(self.closing())
         self.wait_for(lambda: self.window.destroy.called)

@@ -286,6 +286,8 @@ LOCK_NAME = "transcribey.lock"
 LOCK_WAIT = 2.0  # a copy that just ended can hold its lock a moment longer on Windows
 _locks = weakref.WeakValueDictionary()  # one per folder, shared by the Projects of this process
 UPLOAD_PREFIX = "transcribey-upload-"  # the temporary files and folders of an upload
+DELETE_LATER = "delete-later.json"  # names of audio copies that could not be deleted
+DELETE_WAIT = 2.0  # Windows holds a file open while it is being sent to the player
 
 
 def _remove_interrupted_uploads(folder):
@@ -378,6 +380,41 @@ class Project:
             self._p = {"recordings": [], "speakers": [], "lines": [], "seq": 0, "separate": False}
             self._backup_due = False
             self._set_aside(f, e)
+        if self._delete_later():
+            self._delete_audio([])
+
+    def _delete_later(self):
+        try:
+            names = json.loads((self.dir / DELETE_LATER).read_bytes())
+            return [n for n in names if isinstance(n, str) and Path(n).name == n]
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def _delete_audio(self, files):
+        """Delete these audio copies and those that an earlier try left. The audio folder when one
+        is still there, which a later call deletes; else None. It does not raise."""
+        listed = {r["file"] for r in self._p["recordings"]}
+        left = [n for n in dict.fromkeys(self._delete_later() + files) if n not in listed]
+        end = time.monotonic() + DELETE_WAIT
+        while True:
+            still = []
+            for name in left:
+                try:
+                    (self.dir / "audio" / name).unlink(missing_ok=True)
+                except OSError:
+                    still.append(name)
+            left = still
+            if not left or time.monotonic() >= end:
+                break
+            time.sleep(0.1)
+        try:
+            if left:
+                (self.dir / DELETE_LATER).write_text(json.dumps(left), encoding="utf-8")
+            else:
+                (self.dir / DELETE_LATER).unlink(missing_ok=True)
+        except OSError as e:
+            print(f"Could not note the audio copies to delete later: {e}")
+        return str(self.dir / "audio") if left else None
 
     def _check_shape(self):
         """Raise when valid JSON is not a project: a list or a field the app needs is missing, or
@@ -642,7 +679,8 @@ class Project:
         """An id that no audio copy has, not even one that the project no longer lists."""
         while True:
             sid = self._new_id("s")
-            if not any((self.dir / "audio").glob(f"{sid}.*")):
+            waiting = any(Path(n).stem == sid for n in self._delete_later())
+            if not waiting and not any((self.dir / "audio").glob(f"{sid}.*")):
                 return sid
 
     def _register(self, files):
@@ -844,6 +882,7 @@ class Project:
         rec["name"] = name
 
     def remove_recording(self, rid):
+        """The audio folder when the audio copy could not be deleted yet, else None."""
         with self._lock:
             rec = self._recording(rid)
             if not rec:
@@ -852,7 +891,7 @@ class Project:
             self._p["lines"] = [ln for ln in self._p["lines"] if ln["rec"] != rid]
             self._prune()
             self._save()
-        (self.dir / "audio" / rec["file"]).unlink(missing_ok=True)
+            return self._delete_audio([rec["file"]])
 
     def replace_lines(self, rid, segments, duration=None, run=None, speech=None, turns=None):
         """The full run of a Recording. turns is None for a Recording that is one person; else
@@ -970,13 +1009,18 @@ class Project:
     def kept_audio(self):
         """The audio folder when it holds files that no Recording lists, which reset() keeps."""
         with self._lock:
-            listed = {r["file"] for r in self._p["recordings"]}
+            listed = {r["file"] for r in self._p["recordings"]} | set(self._delete_later())
         folder = self.dir / "audio"
         return str(folder) if any(f.name not in listed for f in folder.glob("*")) else None
 
+    def kept_projects(self):
+        """The data folder when it holds project files that were set aside, else None."""
+        return str(self.dir) if any(self.dir.glob("project.broken-*.json")) else None
+
     def reset(self):
         """Forget everything. Only removes our own files (project.json, its pre-migration backup,
-        the audio copies of the Recordings), not the whole folder."""
+        the audio copies of the Recordings), not the whole folder. The audio folder when a copy
+        could not be deleted yet, else None."""
         with self._lock:
             files = [r["file"] for r in self._p["recordings"]]
             self.notice = None
@@ -985,12 +1029,9 @@ class Project:
             (self.dir / "project.json").unlink(missing_ok=True)
             (self.dir / "project.v1.json").unlink(missing_ok=True)
             remove_split_audio(self.dir)
-            for file in files:
-                try:
-                    (self.dir / "audio" / file).unlink(missing_ok=True)
-                except OSError:
-                    pass  # in use: it then stays, as audio that the project does not list
+            left = self._delete_audio(files)
             try:
                 (self.dir / "audio").rmdir()
             except OSError:
-                pass  # it holds audio of a project that was set aside
+                pass  # it holds audio of a project that was set aside, or a file in use
+            return left

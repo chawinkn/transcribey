@@ -79,10 +79,17 @@
   const tell = (msg) => ask(msg, { ok: "OK", cancel: "" });
   // a select face the page can cut with an ellipsis
   const face = () => el("button", {}, el("selectedcontent"));
+  const tellLeft = (folder) =>
+    tell([
+      "Some audio copies are still in use, so they are not deleted yet. They are in ",
+      code(folder),
+      ". Transcribey deletes them the next time it starts, or when you next click Start over.",
+    ]);
   async function save(path, body) {
     let saved = true;
     try {
-      await api(path, body);
+      const reply = await api(path, body);
+      if (reply.left) await tellLeft(reply.left);
     } catch (e) {
       saved = false;
       await tell(e.message);
@@ -716,6 +723,7 @@
                   return;
                 const i = S.recordings.findIndex((o) => o.id === r.id),
                   near = S.recordings[i + 1] || S.recordings[i - 1];
+                releaseAudio();
                 if (!(await save("/api/recording/remove", { id: r.id }))) focusKey(`del-${r.id}`);
                 else if (near) focusKey(`rec-${near.id}`);
                 else $("#pick").focus();
@@ -1655,6 +1663,12 @@
     cur = null;
     renderBar();
   }
+  // the server cannot delete a file on Windows while the player still reads it
+  function releaseAudio() {
+    halt();
+    player.removeAttribute("src");
+    player.load();
+  }
   $("#review").ontoggle = () => {
     if ($("#review").open) $("#newTag").hidden = true;
   };
@@ -1673,23 +1687,35 @@
   });
 
   $("#reset").onclick = async () => {
-    const what = S.kept_audio
+    const stays = [];
+    if (S.kept_audio)
+      stays.push(" Older audio copies that are not on this page stay in ", code(S.kept_audio), ".");
+    if (S.kept_projects)
+      stays.push(
+        " Old project files (",
+        code("project.broken-*.json"),
+        "), which can contain a transcript, stay in ",
+        code(S.kept_projects),
+        ".",
+      );
+    const what = stays.length
       ? [
-          "Delete the transcripts and the audio copies of the recordings on this page, and start over? Your original files are not touched. Older audio copies that are not on this page stay in ",
-          code(S.kept_audio),
-          ".",
+          "Delete the transcripts and the audio copies of the recordings on this page, and start over? Your original files are not touched.",
+          ...stays,
         ]
       : "Delete all audio copies and transcripts in this program and start over? Your original files are not touched.";
     if (await ask(what, { ok: "Start over" })) {
       try {
-        await api("/api/reset", {});
+        releaseAudio();
+        const reply = await api("/api/reset", {});
         clearTimeout(saveT);
         while (saving) await saving; // or its failure sets the label and the retry again
         clearTimeout(saveT);
         pend.clear(); // a new project uses the same Line ids again
         saveState("", "");
         $("#jobEnd").textContent = "";
-        refresh();
+        await refresh();
+        if (reply.left) await tellLeft(reply.left);
       } catch (e) {
         tell(e.message);
       }

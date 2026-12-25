@@ -27,6 +27,7 @@ WAIT_SECONDS = 15  # for another copy that is starting or closing
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 MB_OKCANCEL, MB_YESNO, MB_ICONWARNING = 0x1, 0x4, 0x30
 MB_DEFBUTTON2, MB_TASKMODAL = 0x100, 0x2000
+MB_SETFOREGROUND, MB_TOPMOST = 0x10000, 0x40000
 IDOK, IDYES = 1, 6
 
 
@@ -147,7 +148,9 @@ def close_handler(window, job, downloads):
         time.sleep(SAVE_SECONDS)
         if unsaved():
             window.show()
-            if _message(UNSAVED_QUESTION, MB_YESNO | MB_DEFBUTTON2) != IDYES:
+            # no window owns the box, so without these the app's own window can cover it
+            front = MB_SETFOREGROUND | MB_TOPMOST
+            if _message(UNSAVED_QUESTION, MB_YESNO | MB_DEFBUTTON2 | front) != IDYES:
                 state = "open"
                 return
         state = "closing"

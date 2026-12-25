@@ -13,7 +13,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from helpers import pw, seg, texts, upload, wav
+from helpers import hold_open, pw, seg, texts, upload, wav
 
 from transcribey import project
 from transcribey.project import Project
@@ -742,6 +742,83 @@ class DataSafetyTest(unittest.TestCase):
         with mock.patch.object(os, "fsync", full), self.assertRaises(OSError):
             upload(p, "craig.zip", self.two_tracks())
         self.assertEqual((p.state(), sorted(self.files())), (before, files))
+
+
+class HeldAudioTest(unittest.TestCase):
+    """Windows refuses to delete an audio copy that is still being sent to the player."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "work"
+        self.p = Project(self.dir)
+        patcher = mock.patch.object(project, "DELETE_WAIT", 0.2, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        upload(self.p, "a.wav", wav()), upload(self.p, "b.wav", wav())
+        self.a, self.b = [r["id"] for r in self.p.state()["recordings"]]
+        self.file = f"{self.a}.wav"
+        (self.dir / "audio" / "older.wav").write_bytes(b"from a broken project")
+
+    def audio(self):
+        return sorted(f.name for f in (self.dir / "audio").glob("*"))
+
+    def test_a_delete_is_tried_again(self):
+        unlink, tries = Path.unlink, []
+
+        def busy(path, *args, **kwargs):
+            if path.name == self.file and len(tries) < 2:
+                tries.append(None)
+                raise PermissionError(13, "in use")
+            unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", busy):
+            self.assertIsNone(self.p.reset())
+        self.assertEqual(self.audio(), ["older.wav"])
+
+    def test_start_over_reports_a_held_file_and_the_next_start_removes_it(self):
+        with hold_open({self.file}):
+            self.assertEqual(self.p.reset(), str(self.dir / "audio"))
+        self.assertEqual(self.p.state()["recordings"], [])
+        self.assertEqual(self.audio(), ["older.wav", self.file])
+        Project(self.dir)
+        self.assertEqual(self.audio(), ["older.wav"])
+        self.assertFalse((self.dir / "delete-later.json").exists())
+
+    def test_the_next_start_over_removes_it(self):
+        held = {self.file}
+        with hold_open(held):
+            self.p.reset()
+            upload(self.p, "c.wav", wav())  # takes another name
+            held.clear()
+            self.assertIsNone(self.p.reset())
+        self.assertEqual(self.audio(), ["older.wav"])
+
+    def test_a_file_waiting_for_deletion_is_not_called_older_audio(self):
+        (self.dir / "audio" / "older.wav").unlink()
+        with hold_open({self.file}):
+            self.p.reset()
+        self.assertIsNone(self.p.kept_audio())
+
+    def test_a_new_upload_does_not_take_a_name_that_waits_for_deletion(self):
+        with hold_open({self.file}):
+            self.p.reset()
+        (self.dir / "audio" / self.file).unlink()  # by hand
+        upload(self.p, "c.wav", wav())
+        self.assertNotEqual(self.p.state()["recordings"][0]["id"], self.a)
+
+    def test_removing_a_recording_with_a_held_file(self):
+        with hold_open({self.file}):
+            self.assertEqual(self.p.remove_recording(self.a), str(self.dir / "audio"))
+        self.assertEqual([r["id"] for r in Project(self.dir).state()["recordings"]], [self.b])
+        self.assertEqual(self.audio(), ["older.wav", f"{self.b}.wav"])
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses to delete an open file")
+    def test_start_over_while_windows_holds_the_file_open(self):
+        with open(self.dir / "audio" / self.file, "rb"):
+            self.assertEqual(self.p.reset(), str(self.dir / "audio"))
+        self.assertIsNone(self.p.reset())
+        self.assertEqual(self.audio(), ["older.wav"])
 
 
 # a copy of the app, in a process of its own, that holds the data folder until it ends

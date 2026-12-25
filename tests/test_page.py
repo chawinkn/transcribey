@@ -10,10 +10,11 @@ import unittest
 import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from helpers import FakeEngine, seg, upload, wav
+from helpers import FakeEngine, hold_open, seg, upload, wav
 
-from transcribey import server
+from transcribey import project, server
 from transcribey.project import Project
 from transcribey.transcribe import Job
 
@@ -88,6 +89,16 @@ class PageTest(unittest.TestCase):
             self.with_lines()
         self.drive("startOver", self.url)
         self.assertEqual([f.name for f in (work / "audio").iterdir()], ["s1.wav"])
+
+    def test_the_player_lets_go_of_audio_before_it_is_deleted(self):
+        p, url = self.serve()
+        upload(p, "a.wav", wav()), upload(p, "b.wav", wav())
+        ids = [r["id"] for r in p.state()["recordings"]]
+        for rid in ids:
+            p.replace_lines(rid, [seg(0, "one")])
+        with mock.patch.object(project, "DELETE_WAIT", 0, create=True):
+            with hold_open({f"{rid}.wav" for rid in ids}):
+                self.drive("release", url)
 
     def test_an_unreadable_project_file_is_shown(self):
         (self.tmp / "work").mkdir()

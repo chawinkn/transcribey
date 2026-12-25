@@ -60,8 +60,13 @@ RLock; callers never see the lock or the dict.
   - Deleting a Recording's last Line clears its `run`.
   - `reset()` removes only `project.json`, `project.v1.json`, the audio copies of the listed
     Recordings (and `audio/` when that leaves it empty) and leftover split audio, never the data
-    dir. `kept_audio()` names `audio/` when other files are in it; it is sent in `/api/state`, and
-    the page's confirmation says so. `reset()` also clears `notice`.
+    dir. `kept_audio()` names `audio/` when other files are in it, and `kept_projects()` the data
+    dir when a `project.broken-*.json` is in it; both are sent in `/api/state`, and the page's
+    confirmation says so. `reset()` also clears `notice`.
+  - `reset()` and `remove_recording()` retry a failed delete for `DELETE_WAIT` (Windows holds a
+    file that is being played). What stays is named in `<dir>/delete-later.json`, deleted at the
+    next start or delete, and returned as the folder, sent as `left` in the reply. The page lets go
+    of the player's file before it asks for either.
 - Migration: a `project.json` without `recordings` is converted in memory on open (each old speaker
   becomes a Recording with the same id and a Speaker of the same name). Before the first save, the
   original is copied to `project.v1.json`, unless that file exists.
@@ -241,7 +246,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
   `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
   reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
-  `speakers`, `lines`, `separate`, `notice`, `kept_audio` and `env`, where `env.diarizer` is `{state, size}`
+  `speakers`, `lines`, `separate`, `notice`, `kept_audio`, `kept_projects` and `env`, where `env.diarizer` is `{state, size}`
   and `env.packaged` is true in the packaged app.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
