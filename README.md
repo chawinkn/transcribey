@@ -47,7 +47,7 @@ Install the Windows app, run Transcribey via Docker (bundles `large-v3`), or run
 
 The app runs in its own window. It doesn't need Python, Docker, a browser tab, a terminal, or administrator rights. It needs 64-bit Windows with Microsoft Edge WebView2, which most computers already have.
 
-1. From the [Releases page](https://github.com/chawinkn/transcribey/releases), download `Transcribey-<version>-windows-x64-setup.exe`.
+1. On the [Releases page](https://github.com/chawinkn/transcribey/releases), find the newest `Transcribey-<version>-windows-x64-setup.exe`, and download it. If the page has no such file, the Windows app has no public release: use [Docker](#option-2-docker) or Python instead.
 2. Run the file. The installer isn't signed, so Windows SmartScreen can show **Windows protected your PC**, which means that Windows doesn't know the publisher. If you downloaded the file from the Releases page, click **More info**, and then click **Run anyway**.
 3. Open **Transcribey** from the Start menu.
 
@@ -55,7 +55,7 @@ Your recordings, transcripts, and models are in `%LOCALAPPDATA%\Transcribey`. Un
 
 The Windows app uses the processor for now, even if you have an NVIDIA graphics card.
 
-The app has no password, so other people who are signed in to the same computer at the same time can open its address and read your transcripts.
+The app has no password. While it runs, other people who are signed in to the same computer can open its address, and they can read, change, and delete your recordings and transcripts.
 
 ### Option 2: Docker
 
