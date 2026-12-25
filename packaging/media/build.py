@@ -4,8 +4,8 @@ calls. Python and Docker installs keep the official wheel.
 
 For Windows with Python 3.12, from a Visual Studio x64 command prompt, with MSYS2 in C:\\msys64:
     python packaging/media/build.py
-The wheel is left in build/media/dist. After a security update of FFmpeg or PyAV, change the version
-and the SHA-256 below."""
+The wheel and the two source archives that it was built from are left in build/media/dist. After a
+security update of FFmpeg or PyAV, change the version and the SHA-256 below."""
 
 import hashlib
 import os
@@ -35,6 +35,10 @@ ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "build" / "media-work"
 OUT = ROOT / "build" / "media" / "dist"
 MSYS = Path(r"C:\msys64\usr\bin")
+# allcodecs.c declares these audio decoders among the video ones
+EARLY_AUDIO = (
+    "comfortnoise", "dvaudio", "eightsvx_exp", "eightsvx_fib", "rka", "s302m", "speex",
+)  # fmt: skip
 
 # Every demuxer and parser stays, so that the app opens the same files as before.
 CONFIGURE = [
@@ -89,7 +93,7 @@ def audio_decoders(source):
     """The names of every audio decoder that FFmpeg holds itself."""
     codecs = (source / "libavcodec" / "allcodecs.c").read_text("utf-8")
     audio = codecs.split("/* audio codecs */")[1].split("/* subtitles */")[0]
-    return re.findall(r"\bff_(\w+)_decoder\b", audio)
+    return [*EARLY_AUDIO, *re.findall(r"\bff_(\w+)_decoder\b", audio)]
 
 
 def build_ffmpeg():
@@ -130,6 +134,7 @@ def add_licenses(av, ffmpeg, options):
     (folder / "SOURCE.txt").write_text(
         f"The FFmpeg libraries are built from unchanged FFmpeg {FFMPEG}, under the LGPL 2.1+.\n"
         f"Source: {FFMPEG_URL}\nSHA-256: {FFMPEG_SHA256}\n"
+        "The source archive is also attached to each release of Transcribey.\n"
         "You can replace the DLL files with your own build of the same source.\n"
         f"Build script: packaging/media/build.py in https://github.com/chawinkn/transcribey\n"
         f"Configure options: {' '.join(options)}\n",
@@ -160,6 +165,9 @@ def build_av(ffmpeg, prefix, options):
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
     build_av(*build_ffmpeg())
+    # a release attaches the exact source that it was built from
+    for url, sha256 in ((FFMPEG_URL, FFMPEG_SHA256), (AV_URL, AV_SHA256)):
+        shutil.copy(download(url, sha256), OUT)
 
 
 if __name__ == "__main__":
