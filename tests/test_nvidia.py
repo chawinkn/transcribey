@@ -162,6 +162,20 @@ class FilesTest(Base, Fake):
         self.assertEqual(nvidia.state(self.data), "installed")
         self.assertEqual(self.installs.add("nvidia"), "Already installed")
 
+    def test_unpacking_the_files_reports_how_far_it_is(self):
+        seen = []
+        real = self.installs._unpacking
+
+        def unpacking(item, got, total):
+            real(item, got, total)
+            seen.append((item["phase"], got, total))
+
+        patch(self, self.installs, "_unpacking", unpacking)
+        self.download()
+        total = sum(map(len, DLLS.values()))
+        self.assertEqual(seen[0], ("unpacking", 0, total))
+        self.assertEqual(seen[-1], ("unpacking", total, total))
+
     def test_a_computer_without_a_card_cannot_download(self):
         self.use(smi([]))
         self.assertIn("not for this computer", self.installs.add("nvidia"))

@@ -168,6 +168,105 @@ const scenarios = {
     }
     if (seen.join() !== "," || seen.length !== 2) throw new Error(`the player held ${seen}`);
   },
+  async unpacking() {
+    const host = `document.querySelector("[data-split]")`;
+    const text = `${host}.querySelector(".pct")?.textContent`;
+    const value = `${host}.querySelector("progress")?.value`;
+    await until(`${host}?.querySelector("button")?.textContent.startsWith("Download")`);
+    await run(`${host}.querySelector("button").click()`);
+    await until(`/^Unpacking the files, \\d+%$/.test(${text})`);
+    const first = await run(value);
+    await expect(
+      `document.querySelector("#instLive").textContent.includes("Unpacking the files for speaker splitting")`,
+    );
+    await until(`${value} > ${first}`);
+    await expect(`${text} === "Unpacking the files, " + ${value} + "%"`);
+    const stopped = Date.now();
+    await run(`${host}.querySelector("button").click()`);
+    await until(`${host}.querySelector("button").textContent.startsWith("Download")`);
+    if (Date.now() - stopped > 2000) throw new Error("Stop took over two seconds");
+  },
+  async deleteModels() {
+    const row = (name) => `document.querySelector('.mrow[data-name="${name}"]')`;
+    const trash = (name) => `${row(name)}?.querySelector(".trash")`;
+    const message = `document.querySelector("#dlgMsg").textContent`;
+    const said = `document.querySelector("#instLive").textContent`;
+    const remove = async (name) => {
+      await run(`${trash(name)}.click()`);
+      await until(`document.querySelector("#dlg").open`);
+      return run(message);
+    };
+    const confirm = async (name) => {
+      await run(`document.querySelector("#dlgOk").click()`);
+      await until(`!${trash(name)} && ${said}.includes("is deleted")`);
+      await expect(`document.activeElement === ${row(name)}.querySelector(".mact button")`);
+    };
+    // without a card, Whisper Small is the one in use
+    await until(`${trash("small")} && ${row("small")}.textContent.includes("In use")`);
+    let asked = await remove("small");
+    if (!asked.includes("The app then uses Whisper Medium.")) throw new Error(asked);
+    await confirm("small");
+    await expect(`${said}.includes("The app then uses Whisper Medium.")`);
+    await expect(`${row("medium")}.textContent.includes("In use")`);
+    asked = await remove("medium");
+    if (!asked.includes("No speech model is left")) throw new Error(asked);
+    await confirm("medium");
+    const firstStart = async () => {
+      await until(`document.body?.classList.contains("ready") && ${row("small")}`);
+      await expect(`!document.querySelector(".mrow.on") && !document.querySelector(".mrow .trash")`);
+      await expect(`[...document.querySelectorAll(".mrow .mact button")].every((b) =>
+        b.textContent.includes("Download"))`);
+      await expect(`document.querySelector("#go").disabled`);
+      await expect(
+        `document.querySelector("#goNeed").textContent === "Download a speech model first."`,
+      );
+    };
+    await firstStart();
+    await run(`window.old = true, location.reload()`);
+    await until(`!window.old`);
+    await firstStart();
+  },
+  async deleteSplitting() {
+    const host = `document.querySelector("[data-split]")`;
+    const offered = `${host}?.querySelector("button")?.textContent.startsWith("Download speaker splitting")`;
+    const line = `document.querySelector("#splitting")`;
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 375,
+      height: 740,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await until(`${line}?.querySelector(".trash")`);
+    await expect(`${line}.textContent === "Speaker splitting is installed (3 MB)."`);
+    await expect(`!document.querySelector("[data-split] .trash")`);
+    await expect(`document.documentElement.scrollWidth <= 375`);
+    await run(`${line}.querySelector(".trash").focus()`);
+    await run(`${line}.querySelector(".trash").click()`);
+    await until(`document.querySelector("#dlg").open`);
+    const asked = await run(`document.querySelector("#dlgMsg").textContent`);
+    for (const words of [
+      "This frees 3 MB.",
+      "Several people: split automatically need the download again",
+    ])
+      if (!asked.includes(words)) throw new Error(asked);
+    await run(`document.querySelector("#dlgOk").click()`);
+    const gone = `${line}?.textContent === "" && (!${host} || ${offered})`;
+    await until(
+      `${gone} && document.querySelector("#instLive").textContent === "Speaker splitting is deleted."`,
+    );
+    await expect(`document.activeElement === document.querySelector("#device")`);
+    await run(`window.old = true, location.reload()`);
+    await until(`!window.old && document.body?.classList.contains("ready") && ${gone}`);
+  },
+  async reducedMotion() {
+    await until(`document.body?.classList.contains("ready")`);
+    await send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
+    await run(`document.body.append(document.createElement("progress"))`);
+    const style = `getComputedStyle(document.querySelector("body > progress:last-child"))`;
+    await expect(`${style}.animationName === "fade" && ${style}.backgroundImage !== "none"`);
+  },
   async notice() {
     await until(`document.body?.classList.contains("ready")`);
     await expect(`document.querySelector("#envBox").textContent.includes("project.broken-")`);

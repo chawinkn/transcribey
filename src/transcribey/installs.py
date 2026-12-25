@@ -1,5 +1,6 @@
 """Downloads started from the page: one at a time, the rest wait in line."""
 
+import os
 import queue
 import shutil
 import sys
@@ -16,16 +17,19 @@ NVIDIA = "nvidia"
 PART = ".part-"
 SPARE = 200_000_000
 STALE = 3600  # seconds without a write before a leftover is nobody's
-ACTIVE = ("waiting", "downloading", "checking", "converting")
+ACTIVE = ("waiting", "downloading", "checking", "unpacking", "converting")
 
 
 def _discard(path):
-    """Delete a folder or file; a link is removed, never followed."""
+    """Delete a folder or file; a link or junction is removed, never followed."""
     try:
         if path.is_symlink() or path.is_file():
             path.unlink()
         else:
-            shutil.rmtree(path, ignore_errors=True)
+            try:
+                os.rmdir(path)  # a Windows junction, which rmtree leaves in place
+            except OSError:
+                shutil.rmtree(path, ignore_errors=True)
     except OSError:
         pass
 
@@ -96,9 +100,12 @@ class Installs:
                     item["phase"] = "cancelled"
 
     def remove(self, name):
-        """Delete a model or the NVIDIA files from the data folder; why not, or None."""
+        """Delete a model, speaker splitting or the NVIDIA files from the data folder; why not,
+        or None."""
         if name == NVIDIA:
             return self._remove_nvidia()
+        if name == DIARIZER:
+            return self._remove_diarizer()
         if name not in models.MODEL_INFO:
             return "Unknown model"
         with self._lock:
@@ -132,6 +139,24 @@ class Installs:
                 return f"Could not delete the NVIDIA files. Close Transcribey and try again: {e}"
             _discard(aside)
             self._items.pop(NVIDIA, None)
+
+    def _remove_diarizer(self):
+        with self._lock:
+            if self._in_line(DIARIZER):
+                return "Stop the download first"
+            if not diarize.removable(self.data):
+                return "Speaker splitting cannot be deleted"
+            folder = diarize.diarizer_dir(self.data)
+            aside = self.data / f"{PART}{DIARIZER}-removed"
+            _discard(aside)
+            try:
+                # renamed first: an open file stops the whole delete, or none of it
+                if not self.job.unless_splitting(lambda: folder.rename(aside)):
+                    return "Stop the transcription first"
+            except OSError as e:
+                return f"Could not delete speaker splitting. Close Transcribey and try again: {e}"
+            _discard(aside)
+            self._items.pop(DIARIZER, None)
 
     def close(self):
         with self._lock:
@@ -196,6 +221,10 @@ class Installs:
         with self._lock:
             item.update(got=got, total=total, phase="checking" if got >= total else "downloading")
 
+    def _unpacking(self, item, got, total):
+        with self._lock:
+            item.update(got=got, total=total, phase="unpacking")
+
     def _diarizer(self, item):
         self.data.mkdir(parents=True, exist_ok=True)
         _check_space(self.data, diarize.NEED)
@@ -205,6 +234,7 @@ class Installs:
             on_progress=lambda got, total: self._progress(item, got, total),
             cancelled=item["stop"].is_set,
             prefix=PART + DIARIZER + "-",
+            on_unpack=lambda got, total: self._unpacking(item, got, total),
         )
 
     def _nvidia(self, item):
@@ -221,6 +251,8 @@ class Installs:
                 cancelled=item["stop"].is_set,
             )
             new.mkdir()
+            written, total = 0, sum(size for _, size in nvidia.FILES.values())
+            self._unpacking(item, written, total)
             with zipfile.ZipFile(package) as archive:
                 for file, (member, _) in nvidia.FILES.items():
                     with archive.open(member) as src, open(new / file, "wb") as dst:
@@ -228,6 +260,8 @@ class Installs:
                             if item["stop"].is_set():
                                 raise fetch.Cancelled()
                             dst.write(chunk)
+                            written += len(chunk)
+                            self._unpacking(item, written, total)
             final = nvidia.folder(self.data)
             _discard(final)  # only an incomplete folder can be here
             new.rename(final)

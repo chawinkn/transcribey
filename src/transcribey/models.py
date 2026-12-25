@@ -256,6 +256,8 @@ def model_catalog(data_dir):
             state=model_state(data_dir, m["name"]),
             removable=removable(data_dir, m["name"]),
         )
+        if entry["removable"] and "repo" not in m:  # a delete leaves a copy in the shared cache
+            entry["cached"] = bool(cached_dir(m["source"]))
         entry.update({k: m[k] for k in ("default", "terms", "vocabulary_max") if k in m})
         out.append(entry)
     return out

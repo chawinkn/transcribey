@@ -651,6 +651,7 @@ class Job:
         self._lock = threading.Lock()
         self._st = {}
         self._engine, self._engine_key = None, None
+        self._splits = False
         self._source = None  # what the latest run loads
         self._thread = None
         self._split_seconds, self._split_since = 0.0, None
@@ -702,6 +703,14 @@ class Job:
                 return False
             if same(loaded):  # its process ends here, before the files go
                 self._engine = self._engine_key = None
+            change()
+        return True
+
+    def unless_splitting(self, change):
+        """Call change, unless the current run splits speakers; False when it does."""
+        with self._lock:
+            if self.running and self._splits:
+                return False
             change()
         return True
 
@@ -778,6 +787,11 @@ class Job:
                 failed=None,
             )
             self._split_seconds, self._split_since = 0.0, None
+            self._splits = (
+                not run.check
+                and not stretch
+                and any(self.project.recording(i)["split"] for i in ids)
+            )
             self._source = source
             self._thread = threading.Thread(target=self._run, daemon=True, args=(ids, run))
             self._thread.start()
