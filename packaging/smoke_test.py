@@ -48,6 +48,7 @@ TALK = [
 SCALES = (100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
 WM_CLOSE, WM_COMMAND, IDYES, IDNO = 0x10, 0x111, 6, 7
 WM_SYSCOMMAND, SC_CLOSE = 0x112, 0xF060
+EM_SETSEL, EM_REPLACESEL = 0xB1, 0xC2
 WM_QUERYENDSESSION, WM_ENDSESSION, SMTO_ABORTIFHUNG = 0x11, 0x16, 0x2
 DEVTOOLS, DEBUG = "http://127.0.0.1:9222/json", "--remote-debugging-port=9222"
 POLICY = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
@@ -152,8 +153,8 @@ def transcribe(rid, model="small"):
         fail(f"transcription did not start: {reply}")
 
 
-def evaluate(url, expression):
-    """The value of a JavaScript expression in the page, through its DevTools WebSocket."""
+def devtools(url, *calls):
+    """The results of DevTools (method, params) calls, sent over one WebSocket of the page."""
     address = urllib.parse.urlsplit(url)
     with socket.create_connection((address.hostname, address.port), timeout=10) as sock:
         reply = sock.makefile("rb")
@@ -167,33 +168,79 @@ def evaluate(url, expression):
             raise OSError("no WebSocket")
         while reply.readline().strip():
             pass
-        params = {"expression": expression, "returnByValue": True}
-        text = json.dumps({"id": 1, "method": "Runtime.evaluate", "params": params}).encode()
-        size = len(text)
-        length = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack(">H", size)
-        mask = os.urandom(4)
-        sock.sendall(b"\x81" + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(text)))
-        while True:
-            head = reply.read(2)
-            if len(head) < 2 or head[0] & 0x0F == 8:
-                raise OSError("the WebSocket closed")
-            size = head[1] & 0x7F
-            if size > 125:
-                size = int.from_bytes(reply.read(2 if size == 126 else 8), "big")
-            answer = json.loads(reply.read(size))
-            if answer.get("id") == 1:
-                return answer["result"]["result"].get("value")
+        results = []
+        for number, (method, params) in enumerate(calls, 1):
+            text = json.dumps({"id": number, "method": method, "params": params}).encode()
+            size = len(text)
+            length = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack(">H", size)
+            mask = os.urandom(4)
+            body = bytes(b ^ mask[i % 4] for i, b in enumerate(text))
+            sock.sendall(b"\x81" + length + mask + body)
+            while True:
+                head = reply.read(2)
+                if len(head) < 2 or head[0] & 0x0F == 8:
+                    raise OSError("the WebSocket closed")
+                size = head[1] & 0x7F
+                if size > 125:
+                    size = int.from_bytes(reply.read(2 if size == 126 else 8), "big")
+                answer = json.loads(reply.read(size))
+                if answer.get("id") == number:
+                    break
+            if "error" in answer:
+                raise OSError(f"{method}: {answer['error']}")
+            results.append(answer["result"])
+        return results
 
 
-def page(expression):
-    """The value of a JavaScript expression in the app's page, or None without a page."""
+def page_url():
+    """The DevTools WebSocket of the app's page, or None without a page."""
     # Windows is slow to refuse a closed port, which makes the start times coarse
-    socket.create_connection(("127.0.0.1", 9222), timeout=0.05).close()
+    port = urllib.parse.urlsplit(DEVTOOLS).port
+    socket.create_connection(("127.0.0.1", port), timeout=0.05).close()
     with web.open(DEVTOOLS, timeout=5) as reply:
         pages = json.load(reply)
     for found in pages:
         if found["url"].startswith(URL) and found["title"] == "Transcribey":
-            return evaluate(found["webSocketDebuggerUrl"], expression)
+            return found["webSocketDebuggerUrl"]
+
+
+def page(expression):
+    """The value of a JavaScript expression in the app's page, or None without a page."""
+    url = page_url()
+    if url:
+        params = {"expression": expression, "returnByValue": True}
+        return devtools(url, ("Runtime.evaluate", params))[0]["result"].get("value")
+
+
+def reload_page():
+    """The page again, so that it shows what the test did through the API."""
+    page("window.stale = true; location.reload()")
+    ready = (
+        '!window.stale && document.body.classList.contains("ready") && '
+        'document.querySelector("#s4:not(.hide)") !== null'
+    )
+    wait("reloaded page", 30, lambda: page(ready))
+
+
+def click(selector):
+    """Click an element with the mouse. A page may start a second download only after real
+    input, which a scripted click is not."""
+    point = page(
+        f"(() => {{ const e = document.querySelector({json.dumps(selector)}); "
+        'e.scrollIntoView({block: "center", behavior: "instant"}); '
+        "const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; "
+        "return document.elementFromPoint(x, y) === e ? [x, y] : null; })()"
+    )
+    if not point:
+        fail(f"{selector} cannot be clicked: something covers it")
+    at = {"x": point[0], "y": point[1]}
+    pressed = {**at, "button": "left", "clickCount": 1}
+    events = (("mouseMoved", at), ("mousePressed", pressed), ("mouseReleased", pressed))
+    calls = [("Input.dispatchMouseEvent", {"type": kind, **event}) for kind, event in events]
+    try:
+        devtools(page_url(), *calls)
+    except TimeoutError:
+        pass  # a save dialog can hold up the reply, and the caller waits for that dialog
 
 
 def usable():
@@ -437,6 +484,49 @@ def check_window(case):
         fail(f"the window {case} does not fit the work area, or is not centered in it")
 
 
+def dialog_field(dialog):
+    """The file name field of a save dialog, or None."""
+    user32, found = ctypes.windll.user32, []
+    user32.GetAncestor.restype = wintypes.HWND
+
+    def kind(hwnd):
+        name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(wintypes.HWND(hwnd), name, 256)
+        return name.value
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        parent = user32.GetAncestor(wintypes.HWND(hwnd), 1)  # GA_PARENT
+        shown = user32.IsWindowVisible(hwnd)
+        if shown and kind(hwnd) == "Edit" and kind(parent) == "ComboBox":
+            found.append(hwnd)
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(dialog), each, 0)
+    return found[0] if found else None
+
+
+def save_export(target):
+    """Save an export through the page's link and the window's own dialog."""
+    path = f"/export{target.suffix}"
+    expected = api(path).encode()
+    click(f'a[href="{path}"]')
+    dialog = wait("save dialog", 30, dialogs)[0]
+    field = wintypes.HWND(wait("file name field", 30, lambda: dialog_field(dialog)))
+    # typed over the default name, because the dialog ignores a text that is only set
+    ctypes.windll.user32.SendMessageW(field, EM_SETSEL, 0, -1)
+    ctypes.windll.user32.SendMessageW(field, EM_REPLACESEL, 0, ctypes.c_wchar_p(str(target)))
+    send(dialog, WM_COMMAND, 1)  # IDOK, the Save button
+    wait("closed save dialog", 30, lambda: not dialogs())
+    wait(f"saved {path}", 30, lambda: target.is_file() and target.read_bytes() == expected)
+
+
+def save_exports(folder):
+    """The text, then the subtitles, in the same window."""
+    for kind in ("txt", "srt"):
+        save_export(folder / f"saved.{kind}")
+
+
 def install(setup, tmp):
     step("install")
     log = tmp / "setup.log"
@@ -561,6 +651,10 @@ def test(setup, tmp, shot, percent):
     if not all(word in text for word in ("fox", "dog", "english")):
         fail(f"unexpected transcript: {text!r}")
 
+    step("save exports")
+    reload_page()
+    save_exports(tmp)
+
     step("split speakers")
     split_speakers(tmp)
 
@@ -662,12 +756,13 @@ def main():
     shot = setup.parent / "window.png"
     percent = scaling()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp).resolve()  # without short names, which a save dialog may not take
         try:
             allow_debugging(True)
             if sys.argv[2:]:
-                test_conversion(setup, Path(tmp))
+                test_conversion(setup, tmp)
             else:
-                test(setup, Path(tmp), shot, percent)
+                test(setup, tmp, shot, percent)
         except BaseException:
             print(f"windows: {windows()}; processes: {pids()}", flush=True)
             if not shot.exists():
