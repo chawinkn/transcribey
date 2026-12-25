@@ -4,7 +4,7 @@
 
 ### Patch Changes
 
-- [#85](https://github.com/chawinkn/transcribey/pull/85) [`db60b6b`](https://github.com/chawinkn/transcribey/commit/db60b6ba7354b1e27a31dc8c92135c3bce69c7b6) Thanks [@chawinkn](https://github.com/chawinkn)! - The Windows app no longer flashes white while its window opens, is resized, maximized, or restored, or while the graphics process restarts. Where the page isn't painted yet, the window now shows the page's own color, also after you change the Windows theme.
+- [#85](https://github.com/chawinkn/transcribey/pull/85) [`db60b6b`](https://github.com/chawinkn/transcribey/commit/db60b6ba7354b1e27a31dc8c92135c3bce69c7b6) Thanks [@chawinkn](https://github.com/chawinkn)! - In dark mode, the Windows app no longer flashes white while its window opens, is resized, maximized, or restored, or while the graphics process restarts. Where the page isn't painted yet, the window now shows the page's dark background, also when you switch Windows to dark mode while the app is open.
 
 ## 0.13.0
 

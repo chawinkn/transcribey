@@ -67,7 +67,7 @@ class RunTest(unittest.TestCase):
         webview.settings = {}
         window = webview.create_window.return_value
         window.native.Width, window.native.Height = 1100, 800
-        microsoft, forms = mock.MagicMock(), mock.MagicMock()
+        microsoft, drawing, forms = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
         changed = microsoft.SystemEvents.UserPreferenceChanged
         forms.Screen.FromControl.return_value.WorkingArea = area(0, 0, 1366, 728)
         form_closing = window.native.FormClosing
@@ -81,7 +81,7 @@ class RunTest(unittest.TestCase):
                     "Microsoft": mock.MagicMock(),
                     "Microsoft.Win32": microsoft,
                     "System": mock.MagicMock(),
-                    "System.Drawing": mock.MagicMock(),
+                    "System.Drawing": drawing,
                     "System.Windows": mock.MagicMock(),
                     "System.Windows.Forms": forms,
                 },
@@ -110,6 +110,14 @@ class RunTest(unittest.TestCase):
         changed.__iadd__.assert_called_once()
         color = webview.create_window.call_args.kwargs["background_color"]
         self.assertEqual(color, desktop.background())
+
+        repaint = changed.__iadd__.call_args.args[0]  # as when the Windows theme changes
+        with mock.patch.object(desktop, "background", return_value="#123456"):
+            repaint(None, None)
+        drawing.ColorTranslator.FromHtml.assert_called_once_with("#123456")
+        painted = drawing.ColorTranslator.FromHtml.return_value
+        self.assertIs(window.native.BackColor, painted)
+        self.assertIs(window.native.browser.webview.DefaultBackgroundColor, painted)
 
 
 class BackgroundTest(unittest.TestCase):

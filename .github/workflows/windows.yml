@@ -89,15 +89,6 @@ jobs:
             Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile webview2.exe
             Start-Process .\webview2.exe -ArgumentList "/silent", "/install" -Wait
           }
-      - name: Check that the window never shows white
-        timeout-minutes: 5
-        run: python packaging/check_window.py dist/Transcribey/Transcribey.exe
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: window-check
-          path: dist/window-check
-          if-no-files-found: warn
       - name: Download the real NVIDIA files and load them
         timeout-minutes: 20
         run: python packaging/check_nvidia.py "$env:RUNNER_TEMP\nvidia"
@@ -122,6 +113,15 @@ jobs:
           name: sources
           path: build/media/dist/*.tar.*
           if-no-files-found: error
+      - name: Check that the window never shows white
+        timeout-minutes: 5
+        run: python packaging/check_window.py dist/Transcribey/Transcribey.exe
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: window-check
+          path: dist/window-check
+          if-no-files-found: warn
 
   # downloads several GB, so a pull request runs it only with the label
   convert:
