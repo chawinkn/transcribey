@@ -916,7 +916,8 @@ class Job:
             )
         finally:
             if self._st["phase"] != "done":  # its process may be gone, or still at work
-                self._engine = self._engine_key = None
+                # the local name too: the process then ends here, before the run shows as over
+                self._engine = self._engine_key = engine = None
             self._set(running=False)
 
     def _transcribe_or_fall_back(self, engine, rid, name, run, turns):

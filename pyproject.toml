@@ -9,7 +9,7 @@ description = "Turn multi-track or single-speaker audio into an accurate, speake
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
-dependencies = ["faster-whisper"]
+dependencies = ["faster-whisper>=1.1,<1.3"]
 
 [project.optional-dependencies]
 gpu = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]

@@ -211,7 +211,8 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   words for the user, so a part of a Recording never passes for all of it.
 - `_Features` replaces faster-whisper's feature extractor. It gives bit for bit the same array, but
   computes the spectrum in blocks of `FEATURE_BLOCK` frames, which takes over 2 GB less for a 1-hour
-  track. The mel product stays one operation: in blocks, its last digits can differ.
+  track. The mel product stays one operation: in blocks, its last digits can differ. It calls the library's `stft`, so `pyproject.toml` bounds the
+  `faster-whisper` versions to those that `FeaturesTest` ran against.
 - `transcribe(path, language, prompt, clip=None)` returns
   `(seconds, iterator of {start, end, text, conf, no_speech, words})`; the detected language is in
   `.language`. A `clip` cuts the audio, padded by `CLIP_PAD`, with times staying absolute.

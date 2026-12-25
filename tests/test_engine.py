@@ -347,21 +347,22 @@ class FeaturesTest(unittest.TestCase):
 
         noise = np.random.default_rng(0).normal(0, 0.1, 16000 * 20).astype("float32")
         noise[16000 * 5 : 16000 * 12] *= 1e-4  # a quiet stretch, which the floor clips
-        for block in (700, transcribe.FEATURE_BLOCK):
-            with mock.patch.object(transcribe, "FEATURE_BLOCK", block):
-                lean = _Features(FeatureExtractor(feature_size=80))
-                whole = FeatureExtractor(feature_size=80)
-                for samples, options in (
-                    (noise, {}),
-                    (noise[:1000], {}),
-                    (noise[:0], {}),
-                    (noise[:112000], {"chunk_length": 7}),
-                    (noise, {"padding": False}),
-                ):
-                    got, want = lean(samples, **options), whole(samples, **options)
-                    self.assertEqual((got.shape, got.dtype), (want.shape, want.dtype))
-                    np.testing.assert_array_equal(got, want)
-                    self.assertEqual(lean.nb_max_frames, whole.nb_max_frames)
+        for bands in (80, 128):  # Large v3 and Turbo use 128
+            for block in (700, transcribe.FEATURE_BLOCK):
+                with mock.patch.object(transcribe, "FEATURE_BLOCK", block):
+                    lean = _Features(FeatureExtractor(feature_size=bands))
+                    whole = FeatureExtractor(feature_size=bands)
+                    for samples, options in (
+                        (noise, {}),
+                        (noise[:1000], {}),
+                        (noise[:0], {}),
+                        (noise[:112000], {"chunk_length": 7}),
+                        (noise, {"padding": False}),
+                    ):
+                        got, want = lean(samples, **options), whole(samples, **options)
+                        self.assertEqual((got.shape, got.dtype), (want.shape, want.dtype))
+                        np.testing.assert_array_equal(got, want)
+                        self.assertEqual(lean.nb_max_frames, whole.nb_max_frames)
 
 
 class ProcessEngineTest(unittest.TestCase):

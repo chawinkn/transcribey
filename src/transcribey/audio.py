@@ -19,6 +19,10 @@ def frames(path):
     resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
     read = 0
     try:
+        open(path, "rb").close()
+    except OSError as e:  # only here: PyAV raises such errors for a damaged file too
+        raise BadAudio(f"The file could not be opened ({e.strerror}).") from e
+    try:
         with av.open(str(path)) as c:
             for frame in c.decode(c.streams.audio[0]):
                 for f in resampler.resample(frame):

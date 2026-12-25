@@ -583,6 +583,14 @@ class BadFileTest(unittest.TestCase):
             st = self.run_job(FakeEngine)
         self.assertEqual((st["phase"], st["failed"], len(st["unread"])), ("done", None, 3))
 
+    def test_a_file_that_cannot_be_opened_is_not_called_damaged(self):
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch("builtins.open", side_effect=denied):
+            with self.assertRaisesRegex(
+                audio.BadAudio, r"could not be opened \(Permission denied\)"
+            ):
+                list(audio.frames(self.p.audio(self.ids[0])[0]))
+
     def test_a_missing_audio_copy_is_named_too(self):
         self.p.audio(self.ids[0])[0].unlink()
         st = self.run_job(IsolatedEngine)
@@ -610,6 +618,37 @@ class StopTest(unittest.TestCase):
         job.start({"recordings": [self.sid], "model": "ok", "device": "cpu"})
         job._thread.join(10)
         self.assertEqual(job.status()["phase"], "done")
+
+
+class StopOrderTest(unittest.TestCase):
+    setUp = JobTest.setUp
+
+    def test_the_child_is_gone_when_the_run_shows_as_stopped(self):
+        job, children, alive = None, [], []
+
+        class Late(IsolatedEngine):
+            def _start(self, prefer_cpu):
+                super()._start(prefer_cpu)
+                children.append(self._proc)
+
+            def _segments(self):
+                for i, segment in enumerate(super()._segments()):
+                    if i == 1:  # it completes the first Line, so the job looks next
+                        job.cancel()
+                    yield segment
+
+        job = Job(self.p, Late)
+        real = job._set
+
+        def record(**kw):
+            if kw.get("running") is False:
+                alive.extend(child.is_alive() for child in children)
+            real(**kw)
+
+        job._set = record
+        job.start({"recordings": [self.sid], "model": "slow", "device": "cpu"})
+        job._thread.join(10)
+        self.assertEqual((job.status()["phase"], alive), ("cancelled", [False]))
 
 
 class WarningTest(unittest.TestCase):
