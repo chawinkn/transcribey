@@ -1,4 +1,5 @@
 import copy
+import errno
 import io
 import json
 import os
@@ -6,7 +7,10 @@ import re
 import shutil
 import tempfile
 import threading
+import time
+import weakref
 import zipfile
+import zlib
 from pathlib import Path
 
 AUDIO_EXT = {".flac", ".wav", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".webm", ".mp4"}
@@ -274,14 +278,72 @@ def probe_duration(path):
     return None
 
 
+class FolderInUse(RuntimeError):
+    """Another process has the data folder."""
+
+
+LOCK_NAME = "transcribey.lock"
+LOCK_WAIT = 2.0  # a copy that just ended can hold its lock a moment longer on Windows
+_locks = weakref.WeakValueDictionary()  # one per folder, shared by the Projects of this process
+
+
+def _lock_file(fd):
+    """Raise OSError at once when another process holds the file. The system drops the lock when
+    the process ends, however it ends."""
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class _FolderLock:
+    def __init__(self, folder):
+        fd = os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o666)
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                _lock_file(fd)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    # some network drives have no locks; they must still open
+                    print(f"Could not lock {folder} ({e}). Run only one Transcribey on it.")
+                    break
+                if time.monotonic() > end:
+                    os.close(fd)
+                    raise FolderInUse(
+                        f"Another Transcribey is already using {folder}. Use that one, or close it "
+                        "and start again. To run two at once, give each its own folder with --data."
+                    ) from None
+                time.sleep(0.1)
+        weakref.finalize(self, os.close, fd)
+
+
+def lock_folder(folder):
+    """The lock on a data folder, held for as long as the returned object lives."""
+    folder.mkdir(parents=True, exist_ok=True)
+    key = os.path.realpath(folder)
+    lock = _locks.get(key)
+    if lock is None:
+        lock = _locks[key] = _FolderLock(folder)
+    return lock
+
+
 class Project:
     def __init__(self, data_dir):
         self.dir = Path(data_dir)
         self._lock = threading.RLock()
         self._p = {"recordings": [], "speakers": [], "lines": [], "seq": 0, "separate": False}
         self._backup_due = False
+        self.notice = None  # what the user must be told about the saved project
+        self._folder_lock = lock_folder(self.dir)
+        f = self.dir / "project.json"
         try:
-            d = json.loads((self.dir / "project.json").read_text(encoding="utf-8"))
+            d = json.loads(f.read_bytes().decode("utf-8"))
             if "recordings" not in d:
                 self._p = {**_migrate(d), "separate": False}
                 self._backup_due = True
@@ -295,8 +357,24 @@ class Project:
                 }
         except FileNotFoundError:
             pass
+        except OSError:
+            raise  # the file may be fine, so starting empty could lose it
         except Exception as e:
-            print("Could not read the saved project (starting empty):", e)
+            self._set_aside(f, e)
+
+    def _set_aside(self, f, error):
+        """Keep a damaged project file under a new name, out of the way of the next save."""
+        stem = f"project.broken-{time.strftime('%Y%m%d-%H%M%S')}"
+        kept, n = self.dir / f"{stem}.json", 2
+        while kept.exists():
+            kept, n = self.dir / f"{stem}-{n}.json", n + 1
+        os.replace(f, kept)
+        self.notice = (
+            "The saved project could not be read, so this is a new, empty one. The old file is "
+            f"kept as {kept.name} in {self.dir}, "
+            "and the audio copies are still in its audio folder."
+        )
+        print(f"{self.notice} ({error})")
 
     def _save(self):
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -309,8 +387,14 @@ class Project:
                 os.replace(part, backup)
             self._backup_due = False
         tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._p, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, f)
+        try:
+            with open(tmp, "w", encoding="utf-8") as out:
+                out.write(json.dumps(self._p, ensure_ascii=False))
+                out.flush()
+                os.fsync(out.fileno())  # or a power cut can leave an empty file in its place
+            os.replace(tmp, f)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _new_id(self, prefix):
         self._p["seq"] += 1
@@ -475,7 +559,7 @@ class Project:
         name = Path(name).name or "audio"
         ext = Path(name).suffix.lower()
         (self.dir / "audio").mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.dir, suffix=".tmp")
+        fd, tmp = tempfile.mkstemp(dir=self.dir, suffix=f".tmp{ext}")
         tmp = Path(tmp)
         try:
             with os.fdopen(fd, "wb") as f:
@@ -483,7 +567,7 @@ class Project:
                 while left > 0:
                     chunk = fileobj.read(min(1 << 20, left))
                     if not chunk:
-                        break
+                        raise ValueError(f"{name}: the upload was cut short. Add the file again.")
                     f.write(chunk)
                     left -= len(chunk)
             if ext == ".zip":
@@ -493,19 +577,15 @@ class Project:
                 return added
             if ext not in AUDIO_EXT:
                 raise ValueError(f"{name}: not an audio file or .zip")
-            with self._lock:
-                sid = self._new_id("s")
-            dest = self.dir / "audio" / f"{sid}{ext}"
-            os.replace(tmp, dest)
-            return [self._register(sid, dest, name)]
-        except zipfile.BadZipFile:
+            return self._register([(tmp, name)])
+        except (zipfile.BadZipFile, zlib.error):
             raise ValueError(f"{name} is not a valid .zip file") from None
         finally:
             tmp.unlink(missing_ok=True)
 
     def _add_zip(self, zip_path):
-        added = []
-        with zipfile.ZipFile(zip_path) as z:
+        """Unpack every track before any is added, so a failure adds none."""
+        with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory(dir=self.dir) as unpacked:
             members = sorted(
                 (
                     m
@@ -516,37 +596,60 @@ class Project:
                 ),
                 key=lambda m: m.filename,
             )
-            for m in members:
-                with self._lock:
-                    sid = self._new_id("s")
-                dest = self.dir / "audio" / f"{sid}{Path(m.filename).suffix.lower()}"
-                with z.open(m) as fin, open(dest, "wb") as fout:
+            files = []
+            for i, m in enumerate(members):
+                track = Path(unpacked) / f"{i}{Path(m.filename).suffix.lower()}"
+                with z.open(m) as fin, open(track, "wb") as fout:
                     shutil.copyfileobj(fin, fout, 1 << 20)
-                added.append(self._register(sid, dest, Path(m.filename).name))
-        return added
+                files.append((track, Path(m.filename).name))
+            return self._register(files)
 
-    def _register(self, sid, dest, original_name):
-        duration = probe_duration(dest)
+    def _new_audio_id(self):
+        """An id that no audio copy has, not even one that the project no longer lists."""
+        while True:
+            sid = self._new_id("s")
+            if not any((self.dir / "audio").glob(f"{sid}.*")):
+                return sid
+
+    def _register(self, files):
+        """Move the files [(path, original name)] into audio/ and add a Recording for each, all
+        of them or none. The names of the Recordings."""
+        files = [(path, name, probe_duration(path)) for path, name in files]
         with self._lock:
-            base = name = speaker_name_from(original_name)
-            taken = {x["name"] for x in self._p["recordings"] + self._p["speakers"]}
-            n = 2
-            while name in taken:
-                name, n = f"{base} ({n})", n + 1
-            self._p["recordings"].append(
-                {
-                    "id": sid,
-                    "name": name,
-                    "file": dest.name,
-                    "ext": dest.suffix.lower(),
-                    "duration": duration,
-                    "source": original_name,
-                    "split": False,
-                    "speaker": self._add_speaker(name),
-                }
-            )
-            self._save()
-        return name
+            recordings, speakers = list(self._p["recordings"]), list(self._p["speakers"])
+            moved, added = [], []
+            try:
+                for path, original_name, duration in files:
+                    sid = self._new_audio_id()
+                    dest = self.dir / "audio" / f"{sid}{Path(original_name).suffix.lower()}"
+                    os.replace(path, dest)
+                    moved.append(dest)
+                    base = name = speaker_name_from(original_name)
+                    taken = {x["name"] for x in self._p["recordings"] + self._p["speakers"]}
+                    n = 2
+                    while name in taken:
+                        name, n = f"{base} ({n})", n + 1
+                    self._p["recordings"].append(
+                        {
+                            "id": sid,
+                            "name": name,
+                            "file": dest.name,
+                            "ext": dest.suffix.lower(),
+                            "duration": duration,
+                            "source": original_name,
+                            "split": False,
+                            "speaker": self._add_speaker(name),
+                        }
+                    )
+                    added.append(name)
+                if added:
+                    self._save()
+            except BaseException:
+                self._p["recordings"], self._p["speakers"] = recordings, speakers
+                for dest in moved:
+                    dest.unlink(missing_ok=True)
+                raise
+        return added
 
     def edit_lines(self, updates):
         with self._lock:

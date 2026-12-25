@@ -3,9 +3,15 @@ import os
 import time
 import wave
 
+from transcribey import project
 from transcribey.transcribe import (
     ProcessEngine,
 )
+
+if os.name == "nt":
+    # an open lock file stops Windows from deleting a test's temporary folder; OneCopyTest tests
+    # the lock in processes of their own, which do not import this module
+    project.lock_folder = lambda folder: folder.mkdir(parents=True, exist_ok=True)
 
 
 def wav(seconds=0.2):

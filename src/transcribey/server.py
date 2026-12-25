@@ -176,7 +176,9 @@ class Handler(BaseHTTPRequestHandler):
                         "size": diarize.SIZE,
                     },
                 }
-                return self.send_json({**self.project.state(), "env": env})
+                return self.send_json(
+                    {**self.project.state(), "notice": self.project.notice, "env": env}
+                )
             if u.path == "/api/installs":
                 return self.send_json({"items": self.server.installs.status()})
             if u.path == "/api/status":

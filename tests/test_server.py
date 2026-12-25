@@ -158,6 +158,11 @@ class ServerTest(unittest.TestCase):
             job.wait(10)
         self.assertEqual(self.post("/api/recording/remove", {"id": a}), ok)
 
+    def test_the_page_is_told_about_an_unreadable_project_file(self):
+        self.assertIsNone(self.state()["notice"])
+        self.srv.project.notice = "kept as project.broken.json"
+        self.assertEqual(self.state()["notice"], "kept as project.broken.json")
+
     def test_install_routes(self):
         env = self.state()["env"]
         self.assertEqual(env["diarizer"]["size"], diarize.SIZE)

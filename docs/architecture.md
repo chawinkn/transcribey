@@ -17,7 +17,9 @@ also imports `installs` and `convert_weights`. All of it is the
 `transcribey` package under `src/` (modules import each other with `from . import`); `main()`
 in `__main__.py`, run as `transcribey` or `python -m transcribey`, wires `Project(dir)`,
 `Job(proj)` and `server.make_server(host, port, proj, job)`. Tests are one file per module in
-`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`),
+`tests/` (`test_project.py`, `test_lines.py`, `test_engine.py`, `test_job.py`, `test_server.py`, `test_diarize.py`, `test_installs.py`, `test_fetch.py`, `test_convert.py`, `test_desktop.py`,
+and `test_page.py` for `app.js`, which drives headless Chrome through `page.js` and is skipped
+outside CI without Node and Chrome),
 with the shared helpers and fake engines in `tests/helpers.py`. Dependencies,
 entry point and ruff settings are in `pyproject.toml`.
 
@@ -35,7 +37,7 @@ RLock; callers never see the lock or the dict.
 - `separate` (Separate conversations) changes only what is read. Lines come in the order of their
   Recordings instead of by time, and `export()` returns a `.zip` with one file per Recording when at
   least two have Lines.
-- Every mutation locks and saves itself to `project.json` (tmp file + `os.replace`): `add_upload`,
+- Every mutation locks and saves itself to `project.json` (tmp file, `fsync`, `os.replace`): `add_upload`,
   `edit_lines`, `add_line_after`, `add_line_at`, `delete_line`, `rename_speaker`, `merge_speakers`,
   `update_recording`, `remove_recording`, `replace_lines`, `replace_stretch`, `set_speech`,
   `dismiss_missed`, `set_separate`, `reset`.
@@ -61,9 +63,19 @@ RLock; callers never see the lock or the dict.
 - Migration: a `project.json` without `recordings` is converted in memory on open (each old speaker
   becomes a Recording with the same id and a Speaker of the same name). Before the first save, the
   original is copied to `project.v1.json`, unless that file exists.
-- Audio copies live in `<dir>/audio/<rid><ext>`. All IDs (`s…` Recording, `p…` Speaker, `l…` Line)
+- One process per data folder: `Project()` takes `lock_folder()` on `<dir>/transcribey.lock`
+  (`flock`, or `msvcrt.locking` on Windows) before it reads anything, and raises `FolderInUse`. The
+  system drops the lock when the process ends, so the file stays and is never deleted. Projects of
+  one process share the lock. A drive without locks prints a warning and opens.
+- A `project.json` that cannot be parsed is renamed to `project.broken-<time>.json`, and `notice`
+  says so (printed, and sent as `notice` in `/api/state`). An `OSError` while reading it goes to the
+  caller instead, so that a file that may be fine is left alone.
+- Audio copies live in `<dir>/audio/<rid><ext>`. A new Recording skips every id that already has an
+  audio file, so no upload overwrites one. All IDs (`s…` Recording, `p…` Speaker, `l…` Line)
   come from one counter, `seq`.
-- `add_upload` raises `ValueError` carrying the user-facing message.
+- `add_upload` raises `ValueError` carrying the user-facing message, also when fewer bytes than
+  `length` arrive. A `.zip` is unpacked whole before any track is added, and `_register` adds all
+  files or none.
 - `state()` computes, and stores nothing of it (it also leaves out `turns`):
   - per Recording: `touched` (a Line reviewed, retyped against `orig`, deleted by hand or moved to
     another Speaker since the last run) and `missed` (Missed speech: `speech` minus Line coverage,
@@ -225,7 +237,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
   `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
   reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
-  `speakers`, `lines`, `separate` and `env`, where `env.diarizer` is `{state, size}`
+  `speakers`, `lines`, `separate`, `notice` and `env`, where `env.diarizer` is `{state, size}`
   and `env.packaged` is true in the packaged app.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
@@ -247,13 +259,17 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `server.py`. Each file is re-read on every request, so an edit needs only a browser reload. The
   fonts are sent with `Cache-Control: public, max-age=604800`, everything else `no-store`. No build
   step.
+- Line edits (text, reviewed, speaker, replace all) wait in `pend` until the server confirms them.
+  A failed save is retried, one request at a time; `refresh()` puts what still waits back over the
+  server's Lines, and `beforeunload` warns while anything waits.
 - The page is four steps; steps 3 and 4 stay hidden until Lines exist. The review area is one
   `details#review` ("Transcript lines"), closed by default and closed again by `showEnd()` whenever a
   job ends. Dialogs use one `<dialog>` (`ask`, `tell`), not `confirm()` or `alert()`.
 - The chosen speech model is kept in `localStorage` (`transcribey.model`). A finished download does
   not change the model in use. `app.js` polls `/api/installs` every second while a download is
   active, and reads it again when the tab becomes visible.
-- `__main__.py`: argparse, builds `Project` and `Job`, starts the server and removes leftover split
+- `__main__.py`: argparse, builds `Project` (and exits with the reason when the data folder is in
+  use or unreadable) and `Job`, starts the server and removes leftover split
   audio. `serve()` handles Ctrl+C, SIGTERM and SIGHUP (unless ignored) by cancelling a running job
   and waiting up to 5 s, then closes `Installs`; the engine child ignores SIGINT.
 

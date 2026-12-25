@@ -1,13 +1,21 @@
+import errno
 import io
 import json
+import os
 import random
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from helpers import pw, seg, texts, upload, wav
 
+from transcribey import project
 from transcribey.project import Project
 
 
@@ -357,7 +365,7 @@ class ProjectTest(unittest.TestCase):
         )
 
     def test_old_lines_without_new_fields_get_flags(self):
-        self.dir.mkdir()
+        self.dir.mkdir(exist_ok=True)
         (self.dir / "project.json").write_text(
             json.dumps(
                 {
@@ -546,7 +554,7 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(json.loads(self.p.export("json")[0])[1]["speaker"], "b")
 
     def test_loads_existing_project_json(self):
-        self.dir.mkdir()
+        self.dir.mkdir(exist_ok=True)
         (self.dir / "project.json").write_text(
             json.dumps(
                 {
@@ -581,6 +589,168 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(q.add_line_after("l2")["id"], "l4")
         (self.dir / "project.json").write_text("{broken")
         self.assertEqual(Project(self.dir).state()["lines"], [])
+
+
+class DataSafetyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.dir = self.tmp / "work"
+
+    def audio(self):
+        return {f.name: f.read_bytes() for f in (self.dir / "audio").glob("*")}
+
+    def files(self):
+        return [f.name for f in self.dir.rglob("*") if f.is_file() and f.name != "transcribey.lock"]
+
+    def test_an_unreadable_project_file_is_kept_and_said(self):
+        for broken in (b"", b"{broken", b"null", b'{"recordings": []}', b"\xff\xfe"):
+            with self.subTest(broken=broken):
+                self.dir = self.tmp / str(len(broken))
+                self.dir.mkdir()
+                (self.dir / "project.json").write_bytes(broken)
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    p = Project(self.dir)
+                kept = [f for f in self.dir.glob("project.broken-*.json")]
+                self.assertEqual([f.read_bytes() for f in kept], [broken])
+                self.assertIn(kept[0].name, p.notice)
+                self.assertIn(kept[0].name, out.getvalue())
+
+    def test_a_project_file_that_cannot_be_opened_stops_the_start(self):
+        (self.dir / "project.json").mkdir(parents=True)  # reading it raises OSError
+        with self.assertRaises(OSError):
+            Project(self.dir)
+        self.assertTrue((self.dir / "project.json").is_dir())
+
+    def test_an_upload_never_overwrites_an_audio_file(self):
+        first = wav(1)
+        upload(Project(self.dir), "alice.wav", first)
+        (self.dir / "project.json").write_bytes(b"")
+        with redirect_stdout(io.StringIO()):
+            p = Project(self.dir)
+        upload(p, "bob.wav", wav())
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("1-carol.wav", wav())
+        upload(p, "craig.zip", z.getvalue())
+        audio = self.audio()
+        self.assertEqual((len(audio), audio["s1.wav"]), (3, first))
+
+    def test_the_project_file_is_on_disk_before_it_replaces_the_old_one(self):
+        p = Project(self.dir)
+        upload(p, "a.wav", wav())
+        done = []
+        replace = os.replace
+
+        def replaced(a, b):
+            done.append("replace")
+            replace(a, b)
+
+        with mock.patch.object(os, "fsync", lambda fd: done.append("fsync")):
+            with mock.patch.object(os, "replace", replaced):
+                p.set_separate(True)
+        self.assertEqual(done, ["fsync", "replace"])
+
+    def test_an_upload_with_missing_bytes_leaves_nothing(self):
+        p = Project(self.dir)
+        data = wav(1)
+        for name in ("cut.wav", "cut.zip"):
+            with self.assertRaisesRegex(ValueError, f"{name}.*cut short"):
+                p.add_upload(io.BytesIO(data[:100]), len(data), name)
+        self.assertEqual((p.state()["recordings"], self.files()), ([], []))
+
+    def two_tracks(self):
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("1-a.wav", wav()), f.writestr("2-b.wav", b"B" * 16)
+        return z.getvalue()
+
+    def assert_nothing_added(self, p, error, data):
+        upload(p, "before.wav", wav())
+        before, files = p.state(), sorted(self.files())
+        with self.assertRaises(error):
+            upload(p, "craig.zip", data)
+        self.assertEqual((p.state(), sorted(self.files())), (before, files))
+        self.assertEqual(Project(self.dir).state(), before)
+
+    def test_a_zip_with_a_damaged_track_is_not_imported(self):
+        damaged = self.two_tracks().replace(b"B" * 16, b"C" * 16)
+        self.assert_nothing_added(Project(self.dir), ValueError, damaged)
+
+    def test_a_zip_on_a_full_disk_is_not_imported(self):
+        copy, calls = shutil.copyfileobj, []
+
+        def full(src, dst, *args):
+            calls.append(None)
+            if len(calls) == 2:
+                dst.write(b"half")
+                raise OSError(errno.ENOSPC, "No space left on device")
+            copy(src, dst, *args)
+
+        with mock.patch.object(shutil, "copyfileobj", full):
+            self.assert_nothing_added(Project(self.dir), OSError, self.two_tracks())
+
+    def test_a_zip_that_cannot_be_saved_is_not_imported(self):
+        p = Project(self.dir)
+        upload(p, "before.wav", wav())
+        before, files = p.state(), sorted(self.files())
+
+        def full(fd):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with mock.patch.object(os, "fsync", full), self.assertRaises(OSError):
+            upload(p, "craig.zip", self.two_tracks())
+        self.assertEqual((p.state(), sorted(self.files())), (before, files))
+
+
+# a copy of the app, in a process of its own, that holds the data folder until it ends
+HOLD = """import sys, time
+from transcribey import project
+from transcribey.project import Project
+p = Project(sys.argv[1])
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+class OneCopyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "work"
+        src = str(Path(project.__file__).parents[1])
+        self.env = {**os.environ, "PYTHONPATH": src}
+
+    def hold(self):
+        child = subprocess.Popen(
+            [sys.executable, "-c", HOLD, str(self.dir)], stdout=subprocess.PIPE, env=self.env
+        )
+        self.addCleanup(child.communicate)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), b"ready")
+        return child
+
+    def test_a_second_copy_does_not_start_and_says_why(self):
+        self.hold()
+        command = [sys.executable, "-m", "transcribey", "--data", str(self.dir)]
+        second = subprocess.run(
+            command + ["--port", "0", "--no-browser"],
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=30,
+        )
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("already using", second.stderr)
+        self.assertIn("close it", second.stderr)
+
+    def test_a_killed_copy_leaves_the_folder_free(self):
+        child = self.hold()
+        child.kill()
+        child.wait()
+        self.hold()
 
 
 class SpeakersTest(unittest.TestCase):
@@ -787,7 +957,7 @@ class SpeakersTest(unittest.TestCase):
         self.assertEqual(self.who(), {"y": "Speaker 2", "z": "Speaker 1"})
 
     def test_old_project_is_migrated_and_backed_up_once(self):
-        self.dir.mkdir()
+        self.dir.mkdir(exist_ok=True)
         old = {
             "speakers": [
                 {
@@ -837,7 +1007,7 @@ class SpeakersTest(unittest.TestCase):
         self.assertEqual(again.state()["speakers"], [{"id": "p3", "name": "Sammy"}])
 
     def test_an_existing_backup_is_not_overwritten(self):
-        self.dir.mkdir()
+        self.dir.mkdir(exist_ok=True)
         (self.dir / "project.v1.json").write_text("keep")
         (self.dir / "project.json").write_text(json.dumps({"speakers": [], "lines": [], "seq": 0}))
         Project(self.dir).set_speech("nope", [])
@@ -1007,7 +1177,7 @@ class SpeakersTest(unittest.TestCase):
         self.assertEqual(self.touched(), [False, False])
 
     def test_reset_also_forgets_the_backup_of_an_old_project(self):
-        self.dir.mkdir()
+        self.dir.mkdir(exist_ok=True)
         (self.dir / "project.json").write_text(json.dumps({"speakers": [], "lines": [], "seq": 0}))
         p = Project(self.dir)
         upload(p, "a.wav", wav())

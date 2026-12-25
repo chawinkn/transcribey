@@ -480,7 +480,7 @@ class DiarizerTest(Base):
         self.wait("diarizer", ("downloading",))
         self.installs.cancel("diarizer")
         self.assertEqual(self.wait("diarizer")["phase"], "cancelled")
-        self.assertEqual([p.name for p in self.data.iterdir()], [])
+        self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
 
     def test_the_disk_needs_room_for_the_peak_not_only_the_download(self):
         room = diarize.SIZE + installs.SPARE
@@ -490,7 +490,7 @@ class DiarizerTest(Base):
             item = self.wait("diarizer")
         self.assertEqual(item["phase"], "error")
         self.assertIn("Not enough free disk space: this needs 0.8 GB", item["error"])
-        self.assertEqual([p.name for p in self.data.iterdir()], [])
+        self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
 
     def test_a_computer_without_a_build_is_told_so(self):
         with mock.patch.object(diarize, "PLATFORMS", {}):
