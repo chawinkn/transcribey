@@ -1,5 +1,15 @@
 # transcribey
 
+## 0.13.0
+
+### Minor Changes
+
+- [#78](https://github.com/chawinkn/transcribey/pull/78) [`637381d`](https://github.com/chawinkn/transcribey/commit/637381d30ec7e24d2b41630f4c03307454865a32) Thanks [@chawinkn](https://github.com/chawinkn)! - Install Transcribey on 64-bit Windows from one setup file, without Python, Docker, a terminal, or administrator rights. The app opens in its own window. The setup file holds no speech models: you download each one once from step 2, and it stays on your computer, also after an update or uninstall. The Windows app uses the processor for now, even if you have an NVIDIA graphics card. The setup file isn't signed, so Windows can show a warning before it runs ([#74](https://github.com/chawinkn/transcribey/issues/74)).
+
+### Patch Changes
+
+- [#78](https://github.com/chawinkn/transcribey/pull/78) [`74a8575`](https://github.com/chawinkn/transcribey/commit/74a8575ae1d2006bf79c0609803bd3759f50866b) Thanks [@chawinkn](https://github.com/chawinkn)! - The page shows its data sooner after you start the app, because the app no longer loads the speech engine first. On Windows, starting Transcribey on a port that another program uses now fails with a message, instead of sharing the port.
+
 ## 0.12.3
 
 ### Patch Changes
