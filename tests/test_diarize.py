@@ -222,6 +222,66 @@ class InstallTest(unittest.TestCase):
             self.install()
         self.assertEqual(list(self.data.iterdir()), [])
 
+    def install_in_windows(self, download, **patches):
+        sha = hashlib.sha256(self.model.read_bytes()).hexdigest()
+        with (
+            mock.patch.object(install_diarizer.fetch, "download", download),
+            mock.patch.object(install_diarizer, "MODEL_SHA256", sha),
+            redirect_stdout(io.StringIO()),
+        ):
+            return install_diarizer.install(self.data, "windows-x64", **patches)
+
+    def windows_tool(self):
+        archive(self.tool, {f"p/bin/{diarize.TOOL}.exe": b"tool", "p/bin/x.dll": b"library"})
+
+    def test_each_archive_is_unpacked_while_it_downloads(self):
+        self.windows_tool()
+        seen = []
+
+        def download(url, dest, **_):
+            data = (self.tool if "nightly" in url else self.model).read_bytes()
+            Path(dest).write_bytes(data)
+            made = "new/bin/x.dll" if "nightly" in url else "model/model.onnx"
+            end = time.time() + 5
+            while not list(self.data.glob(f"*/{made}")) and time.time() < end:
+                time.sleep(0.01)
+            seen.append(bool(list(self.data.glob(f"*/{made}"))))
+
+        self.install_in_windows(download)
+        self.assertEqual(seen, [True, True])
+
+    def test_each_archive_is_read_once(self):
+        self.windows_tool()
+        read = {}
+        real = install_diarizer._Arriving.readinto
+
+        def counted(source, buffer):
+            got = real(source, buffer)
+            read[source.path.name] = read.get(source.path.name, 0) + got
+            return got
+
+        def download(url, dest, **_):
+            Path(dest).write_bytes((self.tool if "nightly" in url else self.model).read_bytes())
+
+        with mock.patch.object(install_diarizer._Arriving, "readinto", counted):
+            self.install_in_windows(download)
+        self.assertEqual(read["tool.tar.bz2"], self.tool.stat().st_size)
+        self.assertLessEqual(read["model.tar.bz2"], self.model.stat().st_size)
+
+    def test_a_download_that_starts_again_is_unpacked_from_the_new_bytes(self):
+        self.windows_tool()
+
+        def download(url, dest, on_restart, **_):
+            data = (self.tool if "nightly" in url else self.model).read_bytes()
+            Path(dest).write_bytes(b"BZh9 not what comes later")
+            time.sleep(0.1)  # the unpacking reads this
+            on_restart()
+            Path(dest).write_bytes(data)
+
+        final = self.install_in_windows(download)
+        self.assertEqual((final / "model.onnx").read_bytes(), b"model")
+        self.assertEqual((final / "bin" / f"{diarize.TOOL}.exe").read_bytes(), b"tool")
+
     def refused(self):
         downloaded = []
         with mock.patch.object(install_diarizer.fetch, "download", lambda *a: downloaded.append(a)):

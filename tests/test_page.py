@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from contextlib import redirect_stdout
@@ -13,8 +14,9 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import FakeEngine, hold_open, seg, upload, wav
+from test_diarize import archive
 
-from transcribey import project, server
+from transcribey import diarize, fetch, install_diarizer, project, server
 from transcribey.project import Project
 from transcribey.transcribe import Job
 
@@ -99,6 +101,43 @@ class PageTest(unittest.TestCase):
         with mock.patch.object(project, "DELETE_WAIT", 0, create=True):
             with hold_open({f"{rid}.wav" for rid in ids}):
                 self.drive("release", url)
+
+    @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
+    def test_unpacking_shows_how_far_it_is_and_can_be_stopped(self):
+        exe = diarize.tool_path(self.tmp).name
+        lib = "bin/x.dll" if os.name == "nt" else "lib/libonnxruntime.so"
+        tool = archive(self.tmp / "tool", {f"p/bin/{exe}": b"tool", f"p/{lib}": b"l"})
+        # random bytes, so the archive is big enough to take seconds at the speed below
+        model = archive(self.tmp / "model", {"m/nemotron-3-diarization.onnx": os.urandom(400_000)})
+        real = install_diarizer._Arriving.readinto
+
+        def slow(source, buffer):
+            time.sleep(0.05)
+            return real(source, memoryview(buffer)[:2000])
+
+        def download(url, dest, on_progress=None, **_):
+            data = (tool if "nightly" in url else model).read_bytes()
+            Path(dest).write_bytes(data)
+            on_progress(len(data), len(data))
+
+        p, url = self.serve()
+        upload(p, "a.wav", wav())
+        p.update_recording(p.state()["recordings"][0]["id"], split=True)
+        out = redirect_stdout(io.StringIO())
+        with (
+            out,
+            mock.patch.object(install_diarizer._Arriving, "readinto", slow),
+            mock.patch.object(fetch, "download", download),
+        ):
+            self.drive("unpacking", url)
+        self.assertEqual(
+            sorted(f.name for f in (self.tmp / "work").iterdir()),
+            ["audio", "project.json", "transcribey.lock"],
+        )
+
+    def test_the_busy_bar_fades_with_reduced_motion(self):
+        _, url = self.serve()
+        self.drive("reducedMotion", url)
 
     def test_an_unreadable_project_file_is_shown(self):
         (self.tmp / "work").mkdir()

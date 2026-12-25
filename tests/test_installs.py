@@ -532,6 +532,39 @@ class DiarizerTest(Base):
         self.assertEqual(self.wait("diarizer")["phase"], "cancelled")
         self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
 
+    def slow_unpacking(self):
+        """An archive that takes seconds to unpack once it has arrived."""
+        archive(self.root / "model", {"m/nemotron-3-diarization.onnx": os.urandom(200_000)})
+        real = install_diarizer._Arriving.readinto
+
+        def slow(source, buffer):
+            time.sleep(0.05)
+            return real(source, memoryview(buffer)[:2000])
+
+        patch(self, install_diarizer._Arriving, "readinto", slow)
+
+    def test_unpacking_reports_how_far_it_is(self):
+        self.slow_unpacking()
+        self.installs.add("diarizer")
+        first = self.wait("diarizer", ("unpacking",))
+        end = time.time() + 10
+        while (now := self.installs.status()["diarizer"])["got"] == first["got"]:
+            self.assertLess(time.time(), end)
+            time.sleep(0.02)
+        self.assertEqual(now["phase"], "unpacking")
+        self.assertLess(first["got"], now["got"])
+        self.assertLess(now["got"], now["total"])
+
+    def test_stop_while_unpacking_leaves_nothing(self):
+        self.slow_unpacking()
+        self.installs.add("diarizer")
+        self.wait("diarizer", ("unpacking",))
+        start = time.time()
+        self.installs.cancel("diarizer")
+        self.assertEqual(self.wait("diarizer")["phase"], "cancelled")
+        self.assertLess(time.time() - start, 2)
+        self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
+
     def test_the_disk_needs_room_for_the_peak_not_only_the_download(self):
         room = diarize.SIZE + installs.SPARE
         usage = namedtuple("usage", "total used free")(1, 1, room)

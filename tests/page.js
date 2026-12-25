@@ -168,6 +168,33 @@ const scenarios = {
     }
     if (seen.join() !== "," || seen.length !== 2) throw new Error(`the player held ${seen}`);
   },
+  async unpacking() {
+    const host = `document.querySelector("[data-split]")`;
+    const text = `${host}.querySelector(".pct")?.textContent`;
+    const value = `${host}.querySelector("progress")?.value`;
+    await until(`${host}?.querySelector("button")?.textContent.startsWith("Download")`);
+    await run(`${host}.querySelector("button").click()`);
+    await until(`/^Unpacking the files, \\d+%$/.test(${text})`);
+    const first = await run(value);
+    await expect(
+      `document.querySelector("#instLive").textContent.includes("Unpacking the files for speaker splitting")`,
+    );
+    await until(`${value} > ${first}`);
+    await expect(`${text} === "Unpacking the files, " + ${value} + "%"`);
+    const stopped = Date.now();
+    await run(`${host}.querySelector("button").click()`);
+    await until(`${host}.querySelector("button").textContent.startsWith("Download")`);
+    if (Date.now() - stopped > 2000) throw new Error("Stop took over two seconds");
+  },
+  async reducedMotion() {
+    await until(`document.body?.classList.contains("ready")`);
+    await send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
+    await run(`document.body.append(document.createElement("progress"))`);
+    const style = `getComputedStyle(document.querySelector("body > progress:last-child"))`;
+    await expect(`${style}.animationName === "fade" && ${style}.backgroundImage !== "none"`);
+  },
   async notice() {
     await until(`document.body?.classList.contains("ready")`);
     await expect(`document.querySelector("#envBox").textContent.includes("project.broken-")`);
