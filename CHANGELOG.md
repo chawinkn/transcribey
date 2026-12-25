@@ -1,5 +1,13 @@
 # transcribey
 
+## 0.13.1
+
+### Patch Changes
+
+- [#86](https://github.com/chawinkn/transcribey/pull/86) [`a980286`](https://github.com/chawinkn/transcribey/commit/a9802869dd4289f4c590ecbfd0ac35ed74465741) Thanks [@chawinkn](https://github.com/chawinkn)! - Speaker splitting is ready sooner after its download, because the app unpacks the files while they arrive, and only once. While the app unpacks speaker splitting or NVIDIA's files, the page says so and shows how far it is, and **Stop** works. With animation effects turned off in Windows, a progress bar without a percentage no longer looks empty.
+- [#86](https://github.com/chawinkn/transcribey/pull/86) [`ab1715a`](https://github.com/chawinkn/transcribey/commit/ab1715abe7336326f5bd07ee094c63e13f3a22aa) Thanks [@chawinkn](https://github.com/chawinkn)! - Delete any speech model that you downloaded, also the one marked **In use**. Before the delete, the app says which model it uses next, or that you need to download one.
+- [#86](https://github.com/chawinkn/transcribey/pull/86) [`57b17a6`](https://github.com/chawinkn/transcribey/commit/57b17a6f9cb3eb4df52fbf711f55d73117aa8838) Thanks [@chawinkn](https://github.com/chawinkn)! - Delete speaker splitting from step 1, under a recording that's set to **Several people: split automatically**. Your transcripts and speaker names stay.
+
 ## 0.13.0
 
 ### Minor Changes
