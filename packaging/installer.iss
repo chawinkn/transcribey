@@ -1,8 +1,4 @@
 ; iscc /DAppVersion=<version> packaging\installer.iss, after PyInstaller
-#ifndef Packing
-  #define Packing "lzma2"
-#endif
-
 [Setup]
 AppId={{0EB486F8-E4FD-4EEA-A91F-37C37AAC4C35}
 AppName=Transcribey
@@ -16,7 +12,7 @@ AppMutex=Transcribey
 DisableProgramGroupPage=yes
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\Transcribey.exe
-Compression={#Packing}
+Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\dist

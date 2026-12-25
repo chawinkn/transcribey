@@ -37,8 +37,34 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Restore the audio-only PyAV
+        id: media
+        uses: actions/cache@v4
+        with:
+          path: build/media/dist
+          key: media-py312-${{ hashFiles('packaging/media/build.py', 'packaging/media/requirements.txt') }}
+      - name: Build the audio-only PyAV
+        if: steps.media.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          python packaging/media/build.py || exit /b 1
       - run: pip install ".[desktop]"
+      - name: Record how the official PyAV decodes each format
+        run: |
+          python -m venv build/reference
+          build/reference/Scripts/python -m pip install -q -r packaging/media/reference.txt
+          $env:PYTHONPATH = "src"
+          build/reference/Scripts/python packaging/check_media.py make build/samples
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install the audio-only PyAV
+        run: pip install --force-reinstall --no-deps (Get-Item build/media/dist/*.whl).FullName
+      - name: Compare decoding and pause detection
+        run: python packaging/check_media.py check build/samples
       - run: pyinstaller packaging/transcribey.spec
+      - name: Check that the app holds the audio-only PyAV
+        run: python packaging/check_media.py packaged dist/Transcribey
       - name: Build the installer
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.version.outputs.version }}" packaging\installer.iss
@@ -54,13 +80,6 @@ jobs:
             "::error::The setup file is over 80 MB. Exclude what the app does not use in packaging/transcribey.spec."
             exit 1
           }
-      - name: Compare stronger compression (measurement only)
-        run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=0" "/DPacking=lzma2/ultra64" packaging\installer.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $setup = Get-Item "dist/Transcribey-0-windows-x64-setup.exe"
-          "Setup file with lzma2/ultra64: {0:N0} bytes" -f $setup.Length
-          Remove-Item $setup
       - name: Install WebView2 if it is missing
         run: |
           $key = "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"

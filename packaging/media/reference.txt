@@ -1,0 +1,3 @@
+# The official PyAV that packaging/check_media.py compares with; keep the version of build.py
+av==19.1.0
+numpy
