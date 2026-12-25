@@ -9,6 +9,7 @@ import ctypes
 import json
 import os
 import socket
+import stat
 import statistics
 import struct
 import subprocess
@@ -270,6 +271,30 @@ def ask_log_off(main):
         fail("the transcription ended before the log-off")
 
 
+def close_unsaved(app):
+    """A read-only project file makes every save fail, and the app then asks before it closes."""
+    project = DATA / "project.json"
+    os.chmod(project, stat.S_IREAD)
+    try:
+        page(
+            '(() => { const t = document.querySelector("#list textarea"); t.value += " x"; '
+            't.dispatchEvent(new Event("input")); })()'
+        )
+        failed = 'document.querySelector("#saveState").dataset.state === "error"'
+        wait("failed save", 30, lambda: page(failed))
+        main = app_windows()[0]
+        for answer in (IDNO, IDYES):
+            send(main, WM_CLOSE)
+            question = wait("question about unsaved edits", 30, dialogs)[0]
+            send(question, WM_COMMAND, answer)
+            wait("closed question", 30, lambda: not dialogs())
+            if answer == IDNO:
+                stays_open(app, "answering No")
+        wait("end of every Transcribey.exe", 60, lambda: ended(app))
+    finally:
+        os.chmod(project, stat.S_IREAD | stat.S_IWRITE)
+
+
 def screenshot(path):
     script = (
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
@@ -430,6 +455,11 @@ def test(setup, tmp, shot):
     app, seconds = start()
     times.append(seconds)
     close(app)
+
+    step("close with an unsaved edit")
+    app, seconds = start()
+    times.append(seconds)
+    close_unsaved(app)
 
     step("log off while a transcription runs")
     app, seconds = start()

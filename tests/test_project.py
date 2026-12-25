@@ -605,9 +605,25 @@ class DataSafetyTest(unittest.TestCase):
         return [f.name for f in self.dir.rglob("*") if f.is_file() and f.name != "transcribey.lock"]
 
     def test_an_unreadable_project_file_is_kept_and_said(self):
-        for broken in (b"", b"{broken", b"null", b'{"recordings": []}', b"\xff\xfe"):
+        line = b'{"id":"l1","rec":"s1","spk":"p1","start":"0","end":1,"text":"a","ok":false}'
+        broken_ones = (
+            b"",
+            b"{broken",
+            b"null",
+            b'{"recordings": []}',
+            b"\xff\xfe",
+            # valid JSON of the wrong shape
+            b'{"recordings":5,"speakers":[],"lines":[]}',
+            b'{"recordings":{},"speakers":[],"lines":[]}',
+            b'{"recordings":[{}],"speakers":[],"lines":[]}',
+            b'{"recordings":[{"id":"s1"}],"speakers":[],"lines":[]}',
+            b'{"recordings":[],"speakers":[{"id":"p1"}],"lines":[]}',
+            b'{"recordings":[],"speakers":[],"lines":[' + line + b"]}",
+            b'{"recordings":[],"speakers":[],"lines":[],"seq":"7"}',
+        )
+        for i, broken in enumerate(broken_ones):
             with self.subTest(broken=broken):
-                self.dir = self.tmp / str(len(broken))
+                self.dir = self.tmp / str(i)
                 self.dir.mkdir()
                 (self.dir / "project.json").write_bytes(broken)
                 out = io.StringIO()
@@ -617,6 +633,8 @@ class DataSafetyTest(unittest.TestCase):
                 self.assertEqual([f.read_bytes() for f in kept], [broken])
                 self.assertIn(kept[0].name, p.notice)
                 self.assertIn(kept[0].name, out.getvalue())
+                self.assertEqual(p.state()["recordings"], [])
+                upload(p, "new.wav", wav())
 
     def test_a_project_file_that_cannot_be_opened_stops_the_start(self):
         (self.dir / "project.json").mkdir(parents=True)  # reading it raises OSError
@@ -637,6 +655,27 @@ class DataSafetyTest(unittest.TestCase):
         upload(p, "craig.zip", z.getvalue())
         audio = self.audio()
         self.assertEqual((len(audio), audio["s1.wav"]), (3, first))
+
+    def test_start_over_deletes_only_what_the_project_lists(self):
+        first = wav(1)
+        upload(Project(self.dir), "alice.wav", first)
+        (self.dir / "project.json").write_bytes(b"")
+        with redirect_stdout(io.StringIO()):
+            p = Project(self.dir)
+        upload(p, "bob.wav", wav())
+        self.assertEqual(p.kept_audio(), str(self.dir / "audio"))
+        p.reset()
+        self.assertEqual(self.audio(), {"s1.wav": first})
+        self.assertEqual(len(list(self.dir.glob("project.broken-*.json"))), 1)
+        self.assertIsNone(p.notice)
+        self.assertEqual(p.kept_audio(), str(self.dir / "audio"))
+
+    def test_start_over_removes_the_audio_folder_when_it_lists_everything(self):
+        p = Project(self.dir)
+        upload(p, "a.wav", wav())
+        self.assertIsNone(p.kept_audio())
+        p.reset()
+        self.assertFalse((self.dir / "audio").exists())
 
     def test_the_project_file_is_on_disk_before_it_replaces_the_old_one(self):
         p = Project(self.dir)
@@ -745,6 +784,39 @@ class OneCopyTest(unittest.TestCase):
         self.assertEqual(second.returncode, 1)
         self.assertIn("already using", second.stderr)
         self.assertIn("close it", second.stderr)
+
+    def test_a_start_removes_what_an_interrupted_upload_left(self):
+        mine = ["transcribey-upload-x.tmp.zip", "transcribey-upload-y/0.wav"]
+        other = ["tmpabc.tmp", "notes.tmp.wav", "holiday/transcribey-upload-z", "audio/s1.wav"]
+        for name in mine + other:
+            (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.dir / name).write_bytes(b"x")
+        self.hold()
+        self.assertEqual([n for n in mine + other if (self.dir / n).exists()], other)
+        self.assertFalse((self.dir / "transcribey-upload-y").exists())
+
+    def test_uploads_use_names_that_a_start_removes(self):
+        p, seen = Project(self.dir), []
+
+        class Source(io.BytesIO):
+            def read(source, *args):
+                seen.extend(f.name for f in self.dir.iterdir())
+                return super().read(*args)
+
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("1-a.wav", wav())
+        copy = shutil.copyfileobj
+
+        def unpack(*args):
+            seen.extend(f.name for f in self.dir.iterdir())
+            copy(*args)
+
+        with mock.patch.object(shutil, "copyfileobj", unpack):
+            p.add_upload(Source(z.getvalue()), len(z.getvalue()), "craig.zip")
+        temps = set(seen) - {"audio", "project.json", "transcribey.lock"}
+        self.assertEqual(len(temps), 2)
+        self.assertTrue(all(n.startswith("transcribey-upload-") for n in temps), temps)
 
     def test_a_killed_copy_leaves_the_folder_free(self):
         child = self.hold()

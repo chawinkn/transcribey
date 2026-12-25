@@ -19,6 +19,10 @@ from .project import FolderInUse, Project, remove_split_audio
 TITLE = "Transcribey"  # also the mutex name, which installer.iss names as AppMutex
 PORT = 48765  # fixed, because the page's localStorage belongs to the port
 SAVE_SECONDS = 2
+PAGE_SECONDS = 5  # for the page to say whether edits are unsaved
+# the page cancels its own beforeunload while the server has not confirmed an edit
+UNSAVED = '!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))'
+UNSAVED_QUESTION = "Some edits are not saved yet, and closing now loses them. Close anyway?"
 WAIT_SECONDS = 15  # for another copy that is starting or closing
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 MB_OKCANCEL, MB_YESNO, MB_ICONWARNING = 0x1, 0x4, 0x30
@@ -123,26 +127,43 @@ def listen(project, job):
 
 def close_handler(window, job, downloads):
     """What to do when the window is about to close: False keeps it open."""
-    confirmed = False
+    state = "open"  # then "saving" while the page saves, and "closing"
+
+    def unsaved():
+        """False only when the page says so: a page that does not answer counts as unsaved."""
+        answer = []
+        look = threading.Thread(
+            target=lambda: answer.append(window.evaluate_js(UNSAVED)), daemon=True
+        )
+        look.start()
+        look.join(PAGE_SECONDS)
+        return answer != [False]
 
     def destroy_later():
+        nonlocal state
         # a name saves when its field loses focus; run_js waits for the page, so not on this thread
         blur = ("document.activeElement?.blur()",)
         threading.Thread(target=window.run_js, args=blur, daemon=True).start()
         time.sleep(SAVE_SECONDS)
+        if unsaved():
+            window.show()
+            if _message(UNSAVED_QUESTION, MB_YESNO | MB_DEFBUTTON2) != IDYES:
+                state = "open"
+                return
+        state = "closing"
         window.destroy()
 
     def closing():
-        nonlocal confirmed
-        if confirmed:
-            return True
+        nonlocal state
+        if state != "open":
+            return state == "closing"
         busy = job.running or any(
             item["phase"] in installs.ACTIVE for item in downloads.status().values()
         )
         question = "A transcription or download is still running. Close Transcribey and stop it?"
         if busy and _message(question, MB_YESNO | MB_DEFBUTTON2) != IDYES:
             return False
-        confirmed = True
+        state = "saving"
         # the page saves an edit shortly after the typing stops, so it stays alive for a moment
         window.hide()
         threading.Thread(target=destroy_later, daemon=True).start()

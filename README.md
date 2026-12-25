@@ -227,7 +227,7 @@ Static files in `static/` reload on browser refresh. Python changes require rest
 - **GPU out of memory**: Transcribey automatically falls back to CPU. To stay on GPU, pick `large-v3-turbo` or `medium`.
 - **Port already in use**: Another program uses the port. Start with `--port 8766` or adjust Docker port mapping (`-p 127.0.0.1:8766:8765`).
 - **Another Transcribey is already using the folder**: Only one copy at a time can use a data folder, so that two copies don't overwrite each other's work. Use the copy that's running, or close it and start again. To run two at once, give the second one its own folder and port: `transcribey --data OTHER_FOLDER --port 8766`.
-- **The saved project could not be read**: Transcribey starts an empty project and keeps the old file as `project.broken-TIME.json` in the data folder. The audio copies stay in `audio/`. Don't click **Start over** if you want to keep them, because it deletes `audio/`.
+- **The saved project could not be read**: Transcribey starts an empty project and keeps the old file as `project.broken-TIME.json` in the data folder. The audio copies stay in `audio/`, also when you click **Start over**.
 - **Reset data**: Click **Start over** in the UI, delete `transcribey_work/`, or remove the Docker volume (`docker volume rm transcribey_data`).
 
 ## Credits

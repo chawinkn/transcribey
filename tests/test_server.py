@@ -160,6 +160,7 @@ class ServerTest(unittest.TestCase):
 
     def test_the_page_is_told_about_an_unreadable_project_file(self):
         self.assertIsNone(self.state()["notice"])
+        self.assertIsNone(self.state()["kept_audio"])
         self.srv.project.notice = "kept as project.broken.json"
         self.assertEqual(self.state()["notice"], "kept as project.broken.json")
 

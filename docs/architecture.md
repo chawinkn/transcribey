@@ -58,8 +58,10 @@ RLock; callers never see the lock or the dict.
   - `replace_stretch` swaps only the Lines whose midpoint is inside the stretch and keeps run,
     speech and dismissed.
   - Deleting a Recording's last Line clears its `run`.
-  - `reset()` removes only `project.json`, `project.v1.json`, `audio/` and leftover split audio,
-    never the data dir.
+  - `reset()` removes only `project.json`, `project.v1.json`, the audio copies of the listed
+    Recordings (and `audio/` when that leaves it empty) and leftover split audio, never the data
+    dir. `kept_audio()` names `audio/` when other files are in it; it is sent in `/api/state`, and
+    the page's confirmation says so. `reset()` also clears `notice`.
 - Migration: a `project.json` without `recordings` is converted in memory on open (each old speaker
   becomes a Recording with the same id and a Speaker of the same name). Before the first save, the
   original is copied to `project.v1.json`, unless that file exists.
@@ -68,14 +70,16 @@ RLock; callers never see the lock or the dict.
   system drops the lock when the process ends, so the file stays and is never deleted. Projects of
   one process share the lock. A drive without locks prints a warning and opens.
 - A `project.json` that cannot be parsed is renamed to `project.broken-<time>.json`, and `notice`
-  says so (printed, and sent as `notice` in `/api/state`). An `OSError` while reading it goes to the
+  says so (printed, and sent as `notice` in `/api/state`). JSON of the wrong shape counts as
+  unparsable (`_check_shape()`). An `OSError` while reading it goes to the
   caller instead, so that a file that may be fine is left alone.
 - Audio copies live in `<dir>/audio/<rid><ext>`. A new Recording skips every id that already has an
   audio file, so no upload overwrites one. All IDs (`s…` Recording, `p…` Speaker, `l…` Line)
   come from one counter, `seq`.
 - `add_upload` raises `ValueError` carrying the user-facing message, also when fewer bytes than
   `length` arrive. A `.zip` is unpacked whole before any track is added, and `_register` adds all
-  files or none.
+  files or none. An upload's temporary files start with `transcribey-upload-`; whoever takes the
+  lock removes those that an interrupted upload left.
 - `state()` computes, and stores nothing of it (it also leaves out `turns`):
   - per Recording: `touched` (a Line reviewed, retyped against `orig`, deleted by hand or moved to
     another Speaker since the last run) and `missed` (Missed speech: `speech` minus Line coverage,
@@ -237,7 +241,7 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
   `start` + `end`), speaker (`id`, `name`), speaker/merge (`from`, `into`), recording (`id`,
   `name?`, `split?`, `speaker?`), recording/remove (`id`), separate (`separate`: true or false),
   reset, upload. The JSON POST routes are in the `POST` dict. `/api/state` returns `recordings`,
-  `speakers`, `lines`, `separate`, `notice` and `env`, where `env.diarizer` is `{state, size}`
+  `speakers`, `lines`, `separate`, `notice`, `kept_audio` and `env`, where `env.diarizer` is `{state, size}`
   and `env.packaged` is true in the packaged app.
 - Downloads: `GET /api/installs` returns `{items}` from `Installs.status()`. `POST /api/install`,
   `/api/install/cancel` and `/api/install/remove` take `{name}`, are in the `INSTALL_POST` dict, and
@@ -289,7 +293,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - The window is pywebview with WebView2. Without WebView2, a message box links to its download.
 - Closing asks first while a job or a download runs. A confirmed close hides the window, takes the
   focus from the field in use so that its name saves, waits `SAVE_SECONDS` for the page to save, and
-  then destroys the window. The handler is on the form's `FormClosing`, so that a Windows shutdown
+  then destroys the window. If the page then still holds an unsaved edit (it cancels a
+  `beforeunload`), or gives no answer in `PAGE_SECONDS`, the window shows again and asks first. The handler is on the form's `FormClosing`, so that a Windows shutdown
   or log-off closes at once.
 - When another process holds the data folder (the `transcribey` command pointed at it), `run()`
   shows why in a message box and opens no window.

@@ -27,10 +27,9 @@ CHROME = next(
 @unittest.skipUnless(os.environ.get("CI") or (NODE and CHROME), "needs Node and Chrome")
 class PageTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True) if os.name == "nt" else None
-        tmp = tmp or tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tempfile.mkdtemp())
+        # Chrome's child processes can still write to their profile for a moment
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def serve(self):
         p = Project(self.tmp / "work")
@@ -39,7 +38,8 @@ class PageTest(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.installs.close)
         self.addCleanup(srv.shutdown)
-        return p, f"http://127.0.0.1:{srv.server_address[1]}/"
+        self.url = f"http://127.0.0.1:{srv.server_address[1]}/"
+        return p, self.url
 
     def drive(self, scenario, url):
         script = str(Path(__file__).with_name("page.js"))
@@ -78,6 +78,16 @@ class PageTest(unittest.TestCase):
             (self.tmp / name).write_bytes(data)
         self.drive("rejected", url)
         self.assertEqual([r["name"] for r in p.state()["recordings"]], ["good"])
+
+    def test_start_over_says_what_stays_and_clears_the_labels(self):
+        work = self.tmp / "work"
+        (work / "audio").mkdir(parents=True)
+        (work / "audio" / "s1.wav").write_bytes(wav())
+        (work / "project.json").write_bytes(b"{broken")
+        with redirect_stdout(io.StringIO()):
+            self.with_lines()
+        self.drive("startOver", self.url)
+        self.assertEqual([f.name for f in (work / "audio").iterdir()], ["s1.wav"])
 
     def test_an_unreadable_project_file_is_shown(self):
         (self.tmp / "work").mkdir()

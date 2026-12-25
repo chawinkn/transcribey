@@ -134,6 +134,19 @@ const scenarios = {
     for (const name of ["bad.zip", "notes.txt", "good"])
       await expect(`document.querySelector("#upMsg").textContent.includes("${name}")`);
   },
+  async startOver() {
+    await until(BOX(1));
+    onSave = "fail";
+    await type(0, "never saved");
+    await until(`${STATE} === "error"`);
+    await run(`document.querySelector("#reset").click()`);
+    await expect(`document.querySelector("#dlgMsg").textContent.includes("${tmp}/work/audio")`);
+    await run(`document.querySelector("#dlgOk").click()`);
+    await until(`!document.querySelector("#list textarea")`);
+    await until(`!document.querySelector("#envBox").textContent.includes("project.broken-")`);
+    await expect(`document.querySelector("#saveState").textContent === ""`);
+    await expect(`!(${WARNS})`);
+  },
   async notice() {
     await until(`document.body?.classList.contains("ready")`);
     await expect(`document.querySelector("#envBox").textContent.includes("project.broken-")`);

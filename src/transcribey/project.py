@@ -285,6 +285,19 @@ class FolderInUse(RuntimeError):
 LOCK_NAME = "transcribey.lock"
 LOCK_WAIT = 2.0  # a copy that just ended can hold its lock a moment longer on Windows
 _locks = weakref.WeakValueDictionary()  # one per folder, shared by the Projects of this process
+UPLOAD_PREFIX = "transcribey-upload-"  # the temporary files and folders of an upload
+
+
+def _remove_interrupted_uploads(folder):
+    """Only for the holder of the lock: nobody else can then be writing them."""
+    for left in folder.glob(UPLOAD_PREFIX + "*"):
+        try:
+            if left.is_dir() and not left.is_symlink():
+                shutil.rmtree(left)
+            else:
+                left.unlink()
+        except OSError:
+            pass  # a locked or odd file must not stop startup
 
 
 def _lock_file(fd):
@@ -307,6 +320,7 @@ class _FolderLock:
         while True:
             try:
                 _lock_file(fd)
+                _remove_interrupted_uploads(folder)
                 break
             except OSError as e:
                 if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -355,12 +369,31 @@ class Project:
                     "seq": d.get("seq", len(d["lines"])),
                     "separate": d.get("separate") is True,
                 }
+            self._check_shape()
         except FileNotFoundError:
             pass
         except OSError:
             raise  # the file may be fine, so starting empty could lose it
         except Exception as e:
+            self._p = {"recordings": [], "speakers": [], "lines": [], "seq": 0, "separate": False}
+            self._backup_due = False
             self._set_aside(f, e)
+
+    def _check_shape(self):
+        """Raise when valid JSON is not a project: a list or a field the app needs is missing, or
+        the page's state cannot be made from it. Not a full check."""
+        for part, keys in (
+            ("recordings", ("id", "name", "file", "split")),
+            ("speakers", ("id", "name")),
+            ("lines", ("id", "rec", "spk", "start", "end", "text", "ok")),
+        ):
+            if not isinstance(self._p[part], list):
+                raise TypeError(f"{part} is not a list")
+            for item in self._p[part]:
+                for key in keys:
+                    item[key]
+        self._p["seq"] + 0
+        self.state()
 
     def _set_aside(self, f, error):
         """Keep a damaged project file under a new name, out of the way of the next save."""
@@ -559,7 +592,7 @@ class Project:
         name = Path(name).name or "audio"
         ext = Path(name).suffix.lower()
         (self.dir / "audio").mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.dir, suffix=f".tmp{ext}")
+        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=UPLOAD_PREFIX, suffix=f".tmp{ext}")
         tmp = Path(tmp)
         try:
             with os.fdopen(fd, "wb") as f:
@@ -585,7 +618,8 @@ class Project:
 
     def _add_zip(self, zip_path):
         """Unpack every track before any is added, so a failure adds none."""
-        with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory(dir=self.dir) as unpacked:
+        unpacking = tempfile.TemporaryDirectory(dir=self.dir, prefix=UPLOAD_PREFIX)
+        with zipfile.ZipFile(zip_path) as z, unpacking as unpacked:
             members = sorted(
                 (
                     m
@@ -933,13 +967,30 @@ class Project:
                 rec["speech"] = speech
                 self._save()
 
+    def kept_audio(self):
+        """The audio folder when it holds files that no Recording lists, which reset() keeps."""
+        with self._lock:
+            listed = {r["file"] for r in self._p["recordings"]}
+        folder = self.dir / "audio"
+        return str(folder) if any(f.name not in listed for f in folder.glob("*")) else None
+
     def reset(self):
         """Forget everything. Only removes our own files (project.json, its pre-migration backup,
-        audio/), not the whole folder."""
+        the audio copies of the Recordings), not the whole folder."""
         with self._lock:
+            files = [r["file"] for r in self._p["recordings"]]
+            self.notice = None
             self._p.update(recordings=[], speakers=[], lines=[], seq=0, separate=False)
             self._backup_due = False
             (self.dir / "project.json").unlink(missing_ok=True)
             (self.dir / "project.v1.json").unlink(missing_ok=True)
             remove_split_audio(self.dir)
-            shutil.rmtree(self.dir / "audio", ignore_errors=True)
+            for file in files:
+                try:
+                    (self.dir / "audio" / file).unlink(missing_ok=True)
+                except OSError:
+                    pass  # in use: it then stays, as audio that the project does not list
+            try:
+                (self.dir / "audio").rmdir()
+            except OSError:
+                pass  # it holds audio of a project that was set aside

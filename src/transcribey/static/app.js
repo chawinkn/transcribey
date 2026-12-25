@@ -1673,15 +1673,21 @@
   });
 
   $("#reset").onclick = async () => {
-    if (
-      await ask(
-        "Delete all audio copies and transcripts in this program and start over? Your original files are not touched.",
-        { ok: "Start over" },
-      )
-    ) {
+    const what = S.kept_audio
+      ? [
+          "Delete the transcripts and the audio copies of the recordings on this page, and start over? Your original files are not touched. Older audio copies that are not on this page stay in ",
+          code(S.kept_audio),
+          ".",
+        ]
+      : "Delete all audio copies and transcripts in this program and start over? Your original files are not touched.";
+    if (await ask(what, { ok: "Start over" })) {
       try {
         await api("/api/reset", {});
+        clearTimeout(saveT);
+        while (saving) await saving; // or its failure sets the label and the retry again
+        clearTimeout(saveT);
         pend.clear(); // a new project uses the same Line ids again
+        saveState("", "");
         $("#jobEnd").textContent = "";
         refresh();
       } catch (e) {
