@@ -592,6 +592,77 @@ class DiarizerTest(Base):
         self.assertLess(time.time() - start, 2)
         self.assertEqual([p.name for p in self.data.iterdir() if p.name != "transcribey.lock"], [])
 
+    def install(self):
+        self.installs.add("diarizer")
+        self.assertEqual(self.wait("diarizer")["phase"], "done")
+
+    def split_run(self, split):
+        upload(self.project, "a.wav", wav())
+        rid = self.project.state()["recordings"][0]["id"]
+        self.project.update_recording(rid, split=split)
+        self.write()
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        class Waiting(FakeEngine):
+            def transcribe(self, *a, **kw):
+                go.wait(10)
+                return super().transcribe(*a, **kw)
+
+        self.job.engine_cls = Waiting
+        patch(self, diarize, "turns", lambda *a: go.wait(10) and [])
+        self.assertEqual(self.job.start({"recordings": [rid], "model": "small"}), {"ok": True})
+        return go
+
+    def test_it_is_deleted_and_can_be_downloaded_again(self):
+        self.install()
+        self.assertTrue(diarize.removable(self.data))
+        self.assertIsNone(self.installs.remove("diarizer"))
+        self.assertFalse(diarize.diarizer_dir(self.data).exists())
+        self.assertEqual(diarize.diarizer_state(self.data), "missing")
+        self.assertEqual(list(self.data.glob(".part-*")), [])
+        self.assertEqual(self.installs.status(), {})
+        self.assertEqual(self.installs.remove("diarizer"), "Speaker splitting cannot be deleted")
+        self.install()
+        self.assertEqual(diarize.diarizer_state(self.data), "installed")
+
+    def test_it_stays_while_a_run_splits_speakers(self):
+        self.install()
+        go = self.split_run(True)
+        self.assertEqual(self.installs.remove("diarizer"), "Stop the transcription first")
+        self.assertEqual(diarize.diarizer_state(self.data), "installed")
+        go.set()
+        self.job.wait(10)
+        self.assertIsNone(self.installs.remove("diarizer"))
+
+    def test_a_run_that_splits_nothing_does_not_keep_it(self):
+        self.install()
+        self.split_run(False)
+        self.assertIsNone(self.installs.remove("diarizer"))
+
+    def test_it_stays_while_it_downloads(self):
+        self.gate.clear()
+        self.installs.add("diarizer")
+        self.wait("diarizer", ("downloading",))
+        self.assertEqual(self.installs.remove("diarizer"), "Stop the download first")
+
+    def test_an_open_file_keeps_all_of_it(self):
+        self.install()
+        with mock.patch.object(Path, "rename", side_effect=PermissionError("in use")):
+            error = self.installs.remove("diarizer")
+        self.assertIn("Close Transcribey and try again", error)
+        self.assertEqual(diarize.diarizer_state(self.data), "installed")
+
+    @unittest.skipUnless(os.name == "posix", "needs a symlink")
+    def test_an_install_elsewhere_is_left_alone(self):
+        self.install()
+        outside = self.root / "outside"
+        diarize.diarizer_dir(self.data).rename(outside)
+        diarize.diarizer_dir(self.data).symlink_to(outside)
+        self.assertFalse(diarize.removable(self.data))
+        self.assertEqual(self.installs.remove("diarizer"), "Speaker splitting cannot be deleted")
+        self.assertTrue((outside / "model.onnx").is_file())
+
     def test_the_disk_needs_room_for_the_peak_not_only_the_download(self):
         room = diarize.SIZE + installs.SPARE
         usage = namedtuple("usage", "total used free")(1, 1, room)

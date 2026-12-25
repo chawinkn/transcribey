@@ -22,6 +22,14 @@ STATIC = {
 BUSY = {"error": "Stop the transcription first"}, 400
 
 
+def diarizer_env(data):
+    """What the page knows about speaker splitting; disk is there when it can be deleted."""
+    env = {"state": diarize.diarizer_state(data), "size": diarize.SIZE}
+    if diarize.removable(data):
+        env["disk"] = diarize.disk_size(data)
+    return env
+
+
 def update_recording(p, j, b):
     rid = b.get("id")
     changes = {k: b[k] for k in ("name", "split", "speaker") if k in b}
@@ -191,10 +199,7 @@ class Handler(BaseHTTPRequestHandler):
                     "packaged": getattr(sys, "frozen", False),
                     "nvidia": nvidia_env(self.project.dir),
                     "models": models.model_catalog(self.project.dir),
-                    "diarizer": {
-                        "state": diarize.diarizer_state(self.project.dir),
-                        "size": diarize.SIZE,
-                    },
+                    "diarizer": diarizer_env(self.project.dir),
                 }
                 kept = {
                     "notice": self.project.notice,

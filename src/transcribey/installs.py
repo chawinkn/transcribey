@@ -96,9 +96,12 @@ class Installs:
                     item["phase"] = "cancelled"
 
     def remove(self, name):
-        """Delete a model or the NVIDIA files from the data folder; why not, or None."""
+        """Delete a model, speaker splitting or the NVIDIA files from the data folder; why not,
+        or None."""
         if name == NVIDIA:
             return self._remove_nvidia()
+        if name == DIARIZER:
+            return self._remove_diarizer()
         if name not in models.MODEL_INFO:
             return "Unknown model"
         with self._lock:
@@ -132,6 +135,24 @@ class Installs:
                 return f"Could not delete the NVIDIA files. Close Transcribey and try again: {e}"
             _discard(aside)
             self._items.pop(NVIDIA, None)
+
+    def _remove_diarizer(self):
+        with self._lock:
+            if self._in_line(DIARIZER):
+                return "Stop the download first"
+            if not diarize.removable(self.data):
+                return "Speaker splitting cannot be deleted"
+            folder = diarize.diarizer_dir(self.data)
+            aside = self.data / f"{PART}{DIARIZER}-removed"
+            _discard(aside)
+            try:
+                # renamed first: an open file stops the whole delete, or none of it
+                if not self.job.unless_splitting(lambda: folder.rename(aside)):
+                    return "Stop the transcription first"
+            except OSError as e:
+                return f"Could not delete speaker splitting. Close Transcribey and try again: {e}"
+            _discard(aside)
+            self._items.pop(DIARIZER, None)
 
     def close(self):
         with self._lock:

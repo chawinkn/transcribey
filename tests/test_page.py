@@ -152,6 +152,25 @@ class PageTest(unittest.TestCase):
         self.assertEqual(list((p.dir / "models").iterdir()), [])
         self.assertEqual([ln["text"] for ln in p.state()["lines"]], ["kept"])
 
+    @unittest.skipUnless(diarize.platform_name(), "needs a sherpa-onnx build")
+    def test_speaker_splitting_can_be_deleted(self):
+        p, url = self.serve()
+        upload(p, "a.wav", wav())
+        rid = p.state()["recordings"][0]["id"]
+        p.update_recording(rid, split=True)
+        p.replace_lines(rid, [seg(0, "kept")])
+        folder = diarize.diarizer_dir(p.dir)
+        diarize.tool_path(p.dir).parent.mkdir(parents=True)
+        diarize.tool_path(p.dir).write_bytes(b"tool")
+        (folder / "model.onnx").write_bytes(b"m" * 3_000_000)
+        speakers = p.state()["speakers"]
+        self.drive("deleteSplitting", url)
+        self.assertFalse(folder.exists())
+        state = p.state()
+        self.assertEqual([ln["text"] for ln in state["lines"]], ["kept"])
+        self.assertEqual(state["speakers"], speakers)
+        self.assertEqual([r["name"] for r in state["recordings"]], ["a"])
+
     def test_the_busy_bar_fades_with_reduced_motion(self):
         _, url = self.serve()
         self.drive("reducedMotion", url)

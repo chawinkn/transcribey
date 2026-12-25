@@ -1183,7 +1183,8 @@ button.pearl {
   inline-size: 200px;
 }
 .mrow button.trash,
-#nvidia button.trash {
+#nvidia button.trash,
+.rowhint.split button.trash {
   display: grid;
   place-items: center;
   width: 36px;
@@ -1195,7 +1196,9 @@ button.pearl {
 .mrow button.trash:hover:not(:disabled),
 .mrow button.trash:focus-visible,
 #nvidia button.trash:hover:not(:disabled),
-#nvidia button.trash:focus-visible {
+#nvidia button.trash:focus-visible,
+.rowhint.split button.trash:hover:not(:disabled),
+.rowhint.split button.trash:focus-visible {
   color: var(--bad);
   background: var(--badbg);
 }

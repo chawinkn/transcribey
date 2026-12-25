@@ -422,12 +422,39 @@
     }
   }
   // Step 1: the speaker splitting download under each split Recording
+  async function removeDiarizer(host) {
+    const question = `Delete speaker splitting? This frees ${bytes(S.env.diarizer.disk)}. Recordings set to Several people: split automatically need the download again before the next run.`;
+    if (!(await ask(question, { ok: "Delete" }))) return;
+    let deleted = true;
+    try {
+      await api("/api/install/remove", { name: "diarizer" });
+    } catch (e) {
+      deleted = false;
+      await tell(e.message);
+    }
+    await syncInstalls();
+    if (!deleted) return;
+    // the delete button is gone
+    if (!host.contains(document.activeElement)) focusPart(host, "act");
+    $("#instLive").textContent = "Speaker splitting is deleted.";
+  }
+  const trashDiarizer = (host) =>
+    iconButton(TRASH, {
+      class: "trash",
+      "data-part": "del",
+      "aria-label": "Delete speaker splitting",
+      title: "Delete speaker splitting",
+      onclick: () => removeDiarizer(host),
+    });
   function renderSplits() {
     const d = S.env.diarizer;
     for (const host of document.querySelectorAll("[data-split]")) {
-      const kind =
-          !d || d.state === "installed"
-            ? ""
+      const kind = !d
+          ? ""
+          : d.state === "installed"
+            ? d.disk
+              ? "installed"
+              : ""
             : d.state === "unsupported"
               ? "unsupported"
               : stage("diarizer"),
@@ -435,8 +462,13 @@
       if (!kind && host.contains(document.activeElement))
         document.querySelector(`[data-key="who-${CSS.escape(host.dataset.split)}"]`)?.focus();
       host.classList.toggle("hide", !kind);
-      repaint(host, JSON.stringify([kind, error]), () => {
+      repaint(host, JSON.stringify([kind, error, d?.disk]), () => {
         if (!kind) host.replaceChildren();
+        else if (kind === "installed")
+          host.replaceChildren(
+            el("span", {}, `Speaker splitting is installed (${bytes(d.disk)}).`),
+            trashDiarizer(host),
+          );
         else if (kind === "unsupported")
           host.replaceChildren("Splitting into speakers is not available on this computer.");
         else

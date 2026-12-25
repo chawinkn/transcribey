@@ -226,6 +226,27 @@ const scenarios = {
     await until(`!window.old`);
     await firstStart();
   },
+  async deleteSplitting() {
+    const host = `document.querySelector("[data-split]")`;
+    const offered = `${host}?.querySelector("button")?.textContent.startsWith("Download speaker splitting")`;
+    await until(`${host}?.querySelector(".trash")`);
+    await expect(`${host}.textContent.includes("Speaker splitting is installed (3 MB).")`);
+    await run(`${host}.querySelector(".trash").click()`);
+    await until(`document.querySelector("#dlg").open`);
+    const asked = await run(`document.querySelector("#dlgMsg").textContent`);
+    for (const words of [
+      "This frees 3 MB.",
+      "Several people: split automatically need the download again",
+    ])
+      if (!asked.includes(words)) throw new Error(asked);
+    await run(`document.querySelector("#dlgOk").click()`);
+    await until(
+      `${offered} && document.querySelector("#instLive").textContent === "Speaker splitting is deleted."`,
+    );
+    await expect(`document.activeElement === ${host}.querySelector("button")`);
+    await run(`window.old = true, location.reload()`);
+    await until(`!window.old && ${offered}`);
+  },
   async reducedMotion() {
     await until(`document.body?.classList.contains("ready")`);
     await send("Emulation.setEmulatedMedia", {
