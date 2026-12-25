@@ -69,7 +69,7 @@ DECODE = dict(
 LINE_GAP, LINE_MAX = 0.6, 15.0
 WINDOW = 15
 
-# Windows decoded at once. 4 fits a card with 6 GB, and a computer with 8 GB of memory.
+# Windows that Small decodes at once with Thai: about 1 GB on a graphics card.
 BATCH = 4
 
 # PONYTAIL: the part is cut out of the audio, not given as clip_timestamps, because
@@ -277,7 +277,9 @@ def _split_segments(segments, turns):
             for a, b, start, end in _spans(words[lo:hi])
         ]
         if len(spans) < 2:
-            yield _line(seg["start"], seg["end"], text, conf, words, label)
+            # the span, because the segment can start with a piece timed before a pause
+            start, end = spans[0][2:4] if spans else (seg["start"], seg["end"])
+            yield _line(start, end, text, conf, words, label)
             continue
         for lo, hi, start, end, speaker in spans:
             part = "".join(w["text"] for w in words[lo:hi]).strip()
@@ -294,25 +296,6 @@ def _leading_terms(vocabulary, limit):
     return vocabulary[: comma if comma > 0 else limit]
 
 
-def _batched_segments(reader, audio, options, batch, segments, on_smaller):
-    """The segments of a batched read. When the graphics card runs out of memory, read again one
-    window at a time and pass over what was already given."""
-    done, again = 0.0, False
-    while True:
-        try:
-            for s in segments:
-                if not again or (s.start + s.end) / 2 > done:
-                    done = max(done, s.end)
-                    yield s
-            return
-        except RuntimeError as e:
-            if batch == 1 or "out of memory" not in str(e):
-                raise
-            batch, again = 1, True
-            on_smaller()
-            segments = reader.transcribe(audio, batch_size=batch, **options)[0]
-
-
 class WhisperEngine:
     def __init__(self, model_name, prefer_cpu, on_status):
         self.model_name = model_name
@@ -320,7 +303,6 @@ class WhisperEngine:
         self.device = None
         self.language = ""
         self._model = None
-        self._one_window = False  # the graphics card ran out of memory with more
         self._load(prefer_cpu)
 
     @staticmethod
@@ -362,12 +344,6 @@ class WhisperEngine:
                 )
         raise last
 
-    def _use_one_window(self):
-        self._one_window = True
-        self.on_status(
-            note="The graphics card ran out of memory. Reading one part at a time, which is slower."
-        )
-
     def use_cpu(self):
         self._model = None  # free the graphics card memory first
         self._load(True)
@@ -407,25 +383,24 @@ class WhisperEngine:
         # several windows at once, because that was much faster; it writes time marks, so its Lines
         # still break at sentences. The vocabulary goes into hotwords only: with initial_prompt
         # too, a window's prompt holds it twice.
-        reader, reader_options, batch = self._model, {}, 1
-        name = models.listed_name(self.model_name)
+        reader, reader_options = self._model, {}
+        name = Path(self.model_name).name
         if name in models.THAI_MODELS:
             prompt = _leading_terms(prompt, models.MODEL_INFO[name]["vocabulary_max"])
             reader_options = dict(batch_size=1, chunk_length=WINDOW)
-        elif (name, language) == ("small", "th"):
-            batch = 1 if self._one_window else BATCH
-            reader_options = dict(batch_size=batch, chunk_length=WINDOW, without_timestamps=False)
+        elif (models.listed_name(self.model_name), language) == ("small", "th"):
+            reader_options = dict(batch_size=BATCH, chunk_length=WINDOW, without_timestamps=False)
         if reader_options:
             from faster_whisper import BatchedInferencePipeline
 
             reader = BatchedInferencePipeline(self._model)
-        options = dict(language=language or None, hotwords=prompt or None, **reader_options)
-        segments, info = reader.transcribe(audio, **options, **DECODE)
-        if batch > 1:
-            del options["batch_size"]
-            segments = _batched_segments(
-                reader, audio, {**options, **DECODE}, batch, segments, self._use_one_window
-            )
+        segments, info = reader.transcribe(
+            audio,
+            language=language or None,
+            hotwords=prompt or None,
+            **reader_options,
+            **DECODE,
+        )
         self.language = getattr(info, "language", "")
         return total, (
             {

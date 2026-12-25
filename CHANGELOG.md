@@ -5,6 +5,7 @@
 ### Patch Changes
 
 - Whisper Small with **Thai** selected transcribes faster. In our tests it took about half as long on a 4-core processor, and less than half as long on an NVIDIA graphics card. It also made fewer mistakes, and lines can break at different places. Other models and languages work as before. A long recording also needs less memory ([#87](https://github.com/chawinkn/transcribey/pull/87)).
+- A line no longer starts long before its speech, which could happen with every speech model after a long pause ([#87](https://github.com/chawinkn/transcribey/pull/87)).
 
 ## 0.13.1
 

@@ -184,8 +184,10 @@ MODEL_FILES = (
 
 def listed_name(source):
     """The name of the listed model that loads from source, or None for one typed into the advanced
-    box. In the Hugging Face cache, a general model's folder is named after its revision."""
-    name = Path(source).name
+    box. A listed folder is a full path; in the Hugging Face cache, a general model's folder is
+    named after its revision."""
+    # "someone/small" typed into the box is a repository, not a folder of ours
+    name = Path(source).name if Path(source).is_absolute() else source
     for m in MODELS:
         if name in (m["name"], m["source"]["revision"] if "repo" not in m else None):
             return m["name"]

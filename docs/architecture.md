@@ -257,9 +257,7 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   (without a comma, the list is cut at that length), because a longer list garbles its text. With a
   `vocabulary_max` of 0, it gets no vocabulary. The run record keeps the full list.
 - Small with Thai selected is the exception: it goes through the pipeline with `batch_size=4`
-  (`BATCH`) and `without_timestamps=False`. When the graphics card runs out of memory,
-  `WhisperEngine` reads the audio again one window at a time, passes over what it already gave, and
-  keeps one window until the engine is loaded again.
+  (`BATCH`) and `without_timestamps=False`.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 

@@ -236,9 +236,8 @@ class WhisperEngineTest(unittest.TestCase):
         self.assertNotIn("batch_size", plain[0])
         self.assertEqual((segs[0]["start"], segs[0]["words"][0]["end"]), (9.5, 10.0))
 
-    def _batched_engine(self, model, device, calls, error=None):
-        """An engine on model that records how it reads. With error, a read of several windows
-        fails after two segments."""
+    def _batched_engine(self, model, device, calls):
+        """An engine on model that records how it reads."""
 
         def segment(start):
             return type("S", (), {"start": start, "end": start + 1, "text": f"w{start}"})
@@ -254,15 +253,7 @@ class WhisperEngineTest(unittest.TestCase):
 
             def transcribe(self, audio, **kw):
                 calls.append(("batched", kw))
-
-                def gen():
-                    yield segment(0.0)
-                    yield segment(1.0)
-                    if error and kw["batch_size"] > 1:
-                        raise RuntimeError(error)
-                    yield segment(2.0)
-
-                return gen(), type("Info", (), {"language": "th"})
+                return iter([segment(0.0)]), type("Info", (), {"language": "th"})
 
         class Engine(WhisperEngine):
             load_audio = staticmethod(lambda path: [0.0] * 16000 * 100)
@@ -275,8 +266,7 @@ class WhisperEngineTest(unittest.TestCase):
         patch = mock.patch.dict(sys.modules, {"faster_whisper": library})
         patch.start()
         self.addCleanup(patch.stop)
-        self.notes = []
-        return Engine(model, device == "cpu", lambda **kw: self.notes.append(kw))
+        return Engine(model, device == "cpu", lambda **kw: None)
 
     def test_only_small_with_thai_reads_several_windows_at_once(self):
         cached = MODEL_INFO["small"]["source"]["revision"]
@@ -288,6 +278,7 @@ class WhisperEngineTest(unittest.TestCase):
             ("/data/models/small", "", False),
             ("large-v3", "th", False),
             ("someone/custom-model", "th", False),
+            ("someone/small", "th", False),
         ):
             for device in ("cpu", "cuda"):
                 with self.subTest(model=model, language=language, device=device):
@@ -301,25 +292,6 @@ class WhisperEngineTest(unittest.TestCase):
                     expected = (4, 15, False) if batched else (None, None, None)
                     keys = ("batch_size", "chunk_length", "without_timestamps")
                     self.assertEqual(tuple(got.get(k) for k in keys), expected)
-
-    def test_out_of_graphics_memory_goes_on_one_window_at_a_time(self):
-        calls = []
-        engine = self._batched_engine(
-            "small", "cuda", calls, "CUDA failed with error out of memory"
-        )
-        for _ in range(2):
-            segs = engine.transcribe("a.wav", "th", "")[1]
-            self.assertEqual([s["text"] for s in segs], ["w0.0", "w1.0", "w2.0"])
-        self.assertEqual([kw["batch_size"] for _, kw in calls], [4, 1, 1])
-        self.assertIn("ran out of memory", self.notes[0]["note"])
-        self.assertEqual(len(self.notes), 1)
-
-    def test_another_graphics_error_is_not_retried(self):
-        calls = []
-        engine = self._batched_engine("small", "cuda", calls, "CUDA failed with error unknown")
-        with self.assertRaisesRegex(RuntimeError, "unknown"):
-            list(engine.transcribe("a.wav", "th", "")[1])
-        self.assertEqual(len(calls), 1)
 
     def test_voice_lists_seconds_with_voice(self):
         vad = types.ModuleType("faster_whisper.vad")
