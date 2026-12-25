@@ -64,6 +64,9 @@ def nvidia_env(data):
         "size": nvidia.SIZE,
         "disk": nvidia.DISK,
         "need": nvidia.NEED + installs.SPARE,
+        "small_card": nvidia.small_card(),
+        # files of another version, which the page can still delete
+        "old": nvidia.folder(data).is_dir() and not nvidia.installed(data),
     }
 
 

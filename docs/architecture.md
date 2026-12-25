@@ -141,14 +141,19 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
 - `state(data_dir)` is `installed`, `missing` (the page offers the download), `driver` (the card is
   fine, the driver is older than `MIN_DRIVER`) or `""`. Only 64-bit Windows with a card of
   `MIN_COMPUTE` and `MIN_MEMORY` gets an offer, and a Python installation that already has the
-  files (pip or `PATH`) doesn't. `card()` asks `System32\nvidia-smi.exe` once per process.
+  files (pip or `PATH`) doesn't.
+- `card()` and `small_card()` ask `System32\nvidia-smi.exe`. Only an answer with a card is kept,
+  and after a timeout the next question waits `RETRY_SECONDS`.
+- `small_card()` is true below `LARGE_MEMORY`. The page then starts with Whisper Small and says
+  that the large models don't fit.
 - `use_data(folder)` is called by `Job`. `load()` loads both DLLs by full path in the engine's
   process, so that CTranslate2, which asks by name, gets them and none from the `PATH`. The
   server's process never loads them, so deletion only needs the engine's process to end.
 - `usable()` is false in the packaged app until the files are installed (and after a failed load),
   which makes `cuda_count()` 0. Elsewhere it is always true.
-- The page gets `env.nvidia` in `/api/state`: `{state, size, disk, need}`, sizes in bytes. Its
-  tests are `tests/test_nvidia.py`.
+- The page gets `env.nvidia` in `/api/state`: `{state, size, disk, need, small_card, old}`, sizes in bytes.
+  `old` means an `nvidia` folder that isn't `installed`, which the page can delete. The tests are
+  `tests/test_nvidia.py` and `tests/test_nvidia_page.py` (headless Chrome, skipped without it).
 - `Installs` downloads the wheel with `fetch.download`, keeps the members in `FILES`, and renames
   the folder into place. `add("nvidia")` is refused unless the state is `missing`.
   `remove("nvidia")` goes through `Job.unless_busy`, which drops the idle engine first.

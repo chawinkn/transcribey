@@ -118,6 +118,8 @@
   }
 
   // whether a card is here that the app cannot use yet
+  const isLarge = (m) => m.size > 2.5e9;
+  const TOO_SMALL = "Its memory is too small for the large models (3 GB).";
   const cardWaits = (e) => ["missing", "driver"].includes(e.nvidia?.state);
   function renderEnv() {
     const e = S.env,
@@ -140,10 +142,15 @@
         el(
           "div",
           { class: "box warn" },
-          "This app uses the processor, which is much slower than your NVIDIA graphics card. See step 2 to use the card.",
+          e.nvidia.state === "driver"
+            ? "This app uses the processor, which is much slower. See step 2 about your NVIDIA graphics card."
+            : "This app uses the processor, which is much slower than your NVIDIA graphics card. See step 2 to use the card.",
         ),
       );
-    else if (e.cuda > 0) $("#gpuHint").textContent = "NVIDIA graphics card found. Much faster.";
+    else if (e.cuda > 0)
+      $("#gpuHint").textContent = e.nvidia?.small_card
+        ? `NVIDIA graphics card found. ${TOO_SMALL} Choose a smaller one, such as Whisper Small.`
+        : "NVIDIA graphics card found. Much faster.";
     else if (e.packaged)
       b.append(
         el(
@@ -182,7 +189,7 @@
     const have = models()
         .filter((m) => m.state === "installed")
         .map((m) => m.name),
-      device = S.env.cuda > 0 ? "gpu" : "cpu",
+      device = S.env.cuda > 0 && !S.env.nvidia?.small_card ? "gpu" : "cpu",
       fallback = models().find((m) => m.default === device)?.name;
     return [picked, fallback].find((name) => have.includes(name)) || have[0] || "";
   }
@@ -415,7 +422,9 @@
     }
   }
   async function removeNvidia() {
-    const question = `Delete the NVIDIA files? This frees ${bytes(S.env.nvidia.disk)}. The app then uses the processor until you download them again.`;
+    const question = S.env.nvidia.old
+      ? "Delete the old NVIDIA files?"
+      : `Delete the NVIDIA files? This frees ${bytes(S.env.nvidia.disk)}. The app then uses the processor until you download them again.`;
     if (!(await ask(question, { ok: "Delete" }))) return;
     try {
       await api("/api/install/remove", { name: "nvidia" });
@@ -424,22 +433,22 @@
     }
     await syncInstalls();
   }
+  const trashNvidia = () =>
+    iconButton(TRASH, {
+      class: "trash",
+      "data-part": "del",
+      "aria-label": "Delete NVIDIA files",
+      title: "Delete NVIDIA files",
+      onclick: removeNvidia,
+    });
   // Step 2: the files that let the app use an NVIDIA card
   function nvidiaParts(n, kind) {
     if (kind === "driver")
       return [
-        "To use your NVIDIA graphics card, update its driver to version 528.33 or later, then restart Transcribey.",
+        "If your NVIDIA graphics card is a GeForce GTX 16 series, RTX 20 series, or newer, update its driver to version 528.33 or later, then restart Transcribey. Older cards can't be used.",
       ];
-    if (kind === "installed") {
-      const trash = iconButton(TRASH, {
-        class: "trash",
-        "data-part": "act",
-        "aria-label": "Delete NVIDIA files",
-        title: "Delete NVIDIA files",
-        onclick: removeNvidia,
-      });
-      return [el("span", {}, `NVIDIA files are installed (${bytes(n.disk)}).`), trash];
-    }
+    if (kind === "installed")
+      return [el("span", {}, `NVIDIA files are installed (${bytes(n.disk)}).`), trashNvidia()];
     const controls = dlControls("nvidia", "NVIDIA files", kind, "nvidia");
     if (kind === "waiting" || kind === "busy") return controls;
     const link = el(
@@ -452,7 +461,7 @@
       el(
         "div",
         { class: "nvline" },
-        `To use your NVIDIA graphics card, download NVIDIA's files once: ${bytes(n.size)}. They take ${bytes(n.disk)} of disk space, and installing needs ${bytes(n.need)} free. By downloading them, you accept `,
+        `To use your NVIDIA graphics card, download NVIDIA's files once: ${bytes(n.size)}. ${n.small_card ? `${TOO_SMALL} ` : ""}They take ${bytes(n.disk)} of disk space, and installing needs ${bytes(n.need)} free. By downloading them, you accept `,
         link,
         ".",
       ),
@@ -464,9 +473,13 @@
       host = $("#nvidia"),
       state = n?.state || "",
       kind = state === "missing" ? stage("nvidia") : state,
-      error = kind === "error" ? installs.nvidia.error : "";
-    repaint(host, JSON.stringify([kind, error]), () =>
-      host.replaceChildren(...(kind ? nvidiaParts(n, kind) : [])),
+      error = kind === "error" ? installs.nvidia.error : "",
+      old = n?.old && kind !== "waiting" && kind !== "busy";
+    repaint(host, JSON.stringify([kind, error, old]), () =>
+      host.replaceChildren(
+        ...(kind ? nvidiaParts(n, kind) : []),
+        ...(old ? [el("span", {}, "Old NVIDIA files are on this computer."), trashNvidia()] : []),
+      ),
     );
     showProgress(host, "nvidia");
   }
@@ -491,6 +504,10 @@
     else {
       const m = models().find((x) => x.name === chosen()) || {};
       if (!(S.env.cuda > 0) && m.slow) h.push("This model is very slow without a graphics card. ");
+      if (S.env.cuda > 0 && S.env.nvidia?.small_card && isLarge(m))
+        h.push(
+          "This model doesn't fit your graphics card, so the run can move to the processor, which is much slower. ",
+        );
       if (m.thai) h.push("Made for Thai, so set Language to Thai.");
     }
     $("#modelHint").textContent = h.join("");

@@ -34,8 +34,8 @@ class Fake(unittest.TestCase):
         patch(self, nvidia, "_query", query)
         patch(self, nvidia.platform, "system", lambda: system[0])
         patch(self, nvidia.platform, "machine", lambda: system[1])
-        nvidia.card.cache_clear()
-        self.addCleanup(nvidia.card.cache_clear)
+        nvidia.forget()
+        self.addCleanup(nvidia.forget)
 
 
 class CardTest(Fake):
@@ -54,6 +54,37 @@ class CardTest(Fake):
         self.assertIsNone(self.card([]))
         both = [("617.42", "1024", "5.0"), ("617.42", "8192", "12.0")]
         self.assertEqual(self.card(both), "ok")
+
+    def test_a_slow_answer_is_asked_once_and_again_later(self):
+        asked = []
+        answers = [None, [["617.42", "6144", "8.6"]]]
+        self.use(lambda fields: asked.append(fields) or answers.pop(0))
+        clock = [100.0]
+        patch(self, nvidia.time, "monotonic", lambda: clock[0])
+        self.assertIsNone(nvidia.card())
+        self.assertIsNone(nvidia.card())
+        self.assertEqual(len(asked), 1, "no second wait")
+        clock[0] += nvidia.RETRY_SECONDS
+        self.assertEqual((nvidia.card(), nvidia.card()), ("ok", "ok"))
+        self.assertEqual(len(asked), 2, "an answer with a card is kept")
+
+    def test_an_answer_without_a_card_is_not_kept(self):
+        rows = []
+        self.use(lambda fields: list(rows))
+        self.assertIsNone(nvidia.card())
+        rows.append(["617.42", "6144", "8.6"])
+        self.assertEqual(nvidia.card(), "ok")
+
+    def test_which_cards_are_too_small_for_the_large_models(self):
+        for memory, small in (("2048", True), ("4096", True), ("6144", False), ("12288", False)):
+            self.use(smi([("617.42", memory, "8.6")]))
+            self.assertIs(nvidia.small_card(), small, memory)
+        self.use(smi([("617.42", "4096", "8.6"), ("617.42", "8192", "7.5")]))
+        self.assertFalse(nvidia.small_card())
+        self.use(smi([]))
+        self.assertFalse(nvidia.small_card())
+        self.use(smi([("617.42", "4096", "8.6")]), ("Linux", "x86_64"))
+        self.assertFalse(nvidia.small_card())
 
     def test_a_computer_without_nvidia_smi_has_no_card(self):
         with mock.patch.dict(os.environ, {"SystemRoot": "nowhere"}):
@@ -218,6 +249,15 @@ class FilesTest(Base, Fake):
             self.assertEqual(transcribe.cuda_count(), 0)
             self.download()
             self.assertTrue(nvidia.usable())
+
+    def test_files_of_another_version_can_still_be_deleted(self):
+        nvidia.folder(self.data).mkdir(parents=True)
+        (nvidia.folder(self.data) / "cublas64_12.dll").write_bytes(b"older")
+        self.use(smi([]))
+        env = server.nvidia_env(self.data)
+        self.assertEqual((env["state"], env["old"]), ("", True))
+        self.assertIsNone(self.installs.remove("nvidia"))
+        self.assertFalse(server.nvidia_env(self.data)["old"])
 
     def test_the_page_is_told_the_sizes(self):
         env = server.nvidia_env(self.data)

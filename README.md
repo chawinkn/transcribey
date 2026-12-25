@@ -58,7 +58,7 @@ The setup file holds nothing from NVIDIA, so the app first uses the processor. I
 1. In step 2, below **Use**, click **Download NVIDIA files**. The download is 0.6 GB, takes 0.8 GB of disk space, and needs 1.5 GB free while it installs.
 2. Start a transcription. You don't need to restart the app.
 
-The page offers the files only for a card with compute capability 7.0 or later (GeForce GTX 16 series, RTX 20 series, or newer), at least 2 GB of graphics memory, and driver 528.33 or later. The files are [NVIDIA's cuBLAS package](https://pypi.org/project/nvidia-cublas-cu12/), under [NVIDIA's license](https://docs.nvidia.com/cuda/eula/index.html). To delete them, click the trash icon below **Use**.
+The page offers the files only for a card with compute capability 7.0 or later (GeForce GTX 16 series, RTX 20 series, or newer), at least 2 GB of graphics memory, and driver 528.33 or later. With less than 5.5 GB of graphics memory, the large models (Large v3, Typhoon, and Pathumma) don't fit, so the app starts with Whisper Small. The files are [NVIDIA's cuBLAS package](https://pypi.org/project/nvidia-cublas-cu12/), under [NVIDIA's license](https://docs.nvidia.com/cuda/eula/index.html). To delete them, click the trash icon below **Use**.
 
 The app has no password, so other people who are signed in to the same computer at the same time can open its address and read your transcripts.
 

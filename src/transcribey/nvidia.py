@@ -4,12 +4,12 @@ They come from NVIDIA's package on PyPI into <data>/nvidia/. CTranslate2's Windo
 cuBLAS only: it is built without cuDNN."""
 
 import ctypes
-import functools
 import importlib.util
 import os
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 VERSION = "12.9.2.10"
@@ -32,9 +32,14 @@ NEED = SIZE + DISK  # the package and the files side by side
 MIN_DRIVER = (528, 33)  # NVIDIA's minimum on Windows for CUDA 12
 MIN_COMPUTE = 7.0  # the first cards that run float16
 MIN_MEMORY = 2000  # MiB, for the smallest listed model
+# MiB for a Large v3 model in float16. faster-whisper's README measures 4,525 MB for large with
+# beam size 5, and the Windows desktop takes memory too, so a 4 GB card is short and 6 GB fits.
+LARGE_MEMORY = 5500
+RETRY_SECONDS = 60  # after nvidia-smi gives no answer in time
 
 _data = None
 _broken = False
+_rows, _retry_at = None, 0.0
 
 
 def use_data(folder):
@@ -88,7 +93,8 @@ def load():
 
 
 def _query(fields):
-    """One list of values per card from nvidia-smi, which comes with the driver."""
+    """One list of values per card from nvidia-smi, which comes with the driver; [] when it
+    cannot answer, None when it does not answer in time."""
     system = os.environ.get("SystemRoot", r"C:\Windows")
     try:
         done = subprocess.run(
@@ -104,6 +110,8 @@ def _query(fields):
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return []
     if done.returncode:
@@ -111,15 +119,33 @@ def _query(fields):
     return [[v.strip() for v in line.split(",")] for line in done.stdout.splitlines() if line]
 
 
-@functools.lru_cache(maxsize=None)
+def _cards():
+    """[driver, MiB, compute capability or None] per card. Only an answer with a card is kept."""
+    global _rows, _retry_at
+    if _rows or time.monotonic() < _retry_at:
+        return _rows or []
+    rows = _query("driver_version,memory.total,compute_cap")
+    if rows == []:  # an old driver does not know compute_cap
+        rows = _query("driver_version,memory.total")
+        rows = rows and [[*row, None] for row in rows]
+    if rows is None:
+        _retry_at = time.monotonic() + RETRY_SECONDS
+        return []
+    _rows = rows or None
+    return rows
+
+
+def forget():
+    """Ask nvidia-smi again."""
+    global _rows, _retry_at
+    _rows, _retry_at = None, 0.0
+
+
 def card():
     """ "ok" with a card that can run a model, "driver" when only its driver is too old, else
     None."""
-    rows = _query("driver_version,memory.total,compute_cap")
-    if not rows:  # an old driver does not know compute_cap
-        rows = [[*row, None] for row in _query("driver_version,memory.total")]
     found = None
-    for row in rows:
+    for row in _cards():
         try:
             driver, memory, compute = row
             old = tuple(int(part) for part in driver.split(".")[:2]) < MIN_DRIVER
@@ -132,6 +158,21 @@ def card():
         elif compute:
             return "ok"
     return found
+
+
+def small_card():
+    """Whether this computer's card is known to be too small for the large models."""
+    if platform.system() != "Windows":
+        return False
+    sizes = []
+    for row in _cards():
+        try:
+            _, memory, compute = row
+            if compute and float(compute) >= MIN_COMPUTE:
+                sizes.append(int(memory))
+        except ValueError:
+            continue
+    return bool(sizes) and max(sizes) < LARGE_MEMORY
 
 
 def _elsewhere():
