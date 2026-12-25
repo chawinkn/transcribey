@@ -443,9 +443,9 @@ def refused_start(words, while_open=None):
 
 
 def start_beside_the_message():
-    run([str(EXE)], 12)  # less than the app waits for a copy that it can't show
-    if len(dialogs()) != 1:
-        fail(f"expected the one message after a second start, saw {windows()}")
+    second = run([str(EXE)], 12)  # less than the app waits for a copy that it can't show
+    if second.returncode or len(dialogs()) != 1:
+        fail(f"expected one message, saw {windows()}; second start: exit {second.returncode}")
 
 
 def folder_in_use():

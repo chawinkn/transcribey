@@ -292,6 +292,7 @@ def results(folder):
         if len(extracted) != 1:
             fail(f"the zip gave {extracted}")
         found[ZIPPED] = decode(extracted[0], folder)
+        del project  # it holds the lock file open, and Windows then can't delete the folder
     return found
 
 
