@@ -13,7 +13,9 @@ import hashlib
 import importlib.util
 import io
 import pickle
+import random
 import statistics
+import struct
 import sys
 import tempfile
 import time
@@ -56,6 +58,18 @@ FILES = {
 }
 LONG = ("long.flac", "long.opus", "long.m4a", "long.mp3")
 ZIPPED = "craig.zip"
+SPEEX = "speex.ogg"
+# decoders and demuxers of the official PyAV that the app's own PyAV leaves out on purpose
+LEFT_OUT = {
+    "decoders": {
+        "libopus": "FFmpeg's own opus decoder reads the same files",
+        "anull": "decodes nothing",
+    },
+    "demuxers": {
+        **dict.fromkeys(("rtp", "rtsp", "sap", "sdp"), "network, and the app reads files only"),
+        **dict.fromkeys(("dshow", "gdigrab", "lavfi", "vfwcap"), "a device, not a file"),
+    },
+}
 
 
 def fail(text):
@@ -103,6 +117,76 @@ def signal(rate, seconds):
     return ((tone + noise) * 20000).astype(np.int16)
 
 
+def ogg_page(number, packet, flags, position):
+    """One page of an Ogg file that holds one packet of fewer than 255 bytes."""
+    head = struct.pack("<4sBBqIIIBB", b"OggS", 0, flags, position, 1, number, 0, 1, len(packet))
+    page = bytearray(head + packet)
+    crc = 0
+    for byte in page:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x04C11DB7 if crc & 0x80000000 else 0)) & 0xFFFFFFFF
+    struct.pack_into("<I", page, 22, crc)
+    return bytes(page)
+
+
+def write_speex(path):
+    """Three seconds of noise as Speex. PyAV can't encode Speex, so this writes the file itself:
+    the two headers, then 20 ms frames of the 8 kbit/s mode with random settings."""
+    header = struct.pack(
+        "<8s20s13i", b"Speex   ", b"1.2", 1, 80, 8000, 0, 4, 1, -1, 160, 0, 1, 0, 0, 0
+    )
+    pages = [ogg_page(0, header, 2, 0), ogg_page(1, bytes(8), 0, 0)]
+    noise = random.Random(0)
+    for number in range(150):
+        # a narrowband frame (0) of mode 3 (0011), then its 155 bits
+        frame = (0b00011 << 155 | noise.getrandbits(155)).to_bytes(20, "big")
+        flags = 4 if number == 149 else 0
+        pages.append(ogg_page(number + 2, frame, flags, 160 * (number + 1)))
+    path.write_bytes(b"".join(pages))
+
+
+def names():
+    """The audio decoders and the demuxers of the installed PyAV."""
+    import av
+
+    decoders, demuxers = set(), set()
+    for name in av.codecs_available:
+        try:
+            codec = av.Codec(name, "r")
+        except ValueError:  # an encoder only
+            continue
+        if codec.type == "audio":
+            decoders.add(codec.name)
+    for name in av.formats_available:
+        found = av.ContainerFormat(name).input
+        if found:
+            demuxers.add(found.name)
+    return {"decoders": decoders, "demuxers": demuxers}
+
+
+def compare_names(official):
+    bad = []
+    for kind, found in names().items():
+        missing = official[kind] - found
+        print(f"{kind}: official {len(official[kind])}, ours {len(found)}")
+        print(f"{kind} left out: {', '.join(sorted(missing))}")
+        unwanted = sorted(missing - LEFT_OUT[kind].keys())
+        if unwanted:
+            bad.append(f"{kind} missing from the app's PyAV: {', '.join(unwanted)}")
+    if bad:
+        fail("; ".join(bad))
+
+
+def check_versions():
+    spec = importlib.util.spec_from_file_location("build", PACKAGING / "media" / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    pinned = (PACKAGING / "media" / "reference.txt").read_text().split()
+    if f"av=={build.AV}" not in pinned:
+        fail(f"reference.txt does not pin av=={build.AV}, the version that build.py builds")
+
+
 def speech(folder):
     """The real recordings, downloaded once."""
     found = []
@@ -126,6 +210,7 @@ def make_files(folder):
     folder.mkdir(parents=True, exist_ok=True)
     for name, (container, codec, rate, layout, video) in FILES.items():
         encode(folder / name, container, codec, rate, layout, video, signal(rate, 3))
+    write_speex(folder / SPEEX)
     with zipfile.ZipFile(folder / ZIPPED, "w") as archive:
         archive.write(folder / "flac.flac", "1-name.flac")
     # 30 minutes of real speech, to time the decoding
@@ -160,7 +245,7 @@ def results(folder):
 
     from transcribey.project import Project
 
-    found = {name: decode(folder / name, folder) for name in [*FILES, *SPEECH]}
+    found = {name: decode(folder / name, folder) for name in [*FILES, SPEEX, *SPEECH]}
     with tempfile.TemporaryDirectory() as data:
         project = Project(data)
         content = (folder / ZIPPED).read_bytes()
@@ -194,8 +279,9 @@ def shown(runs):
 
 
 def make(folder):
+    check_versions()
     make_files(folder)
-    reference = {"files": results(folder), "times": time_decoding(folder)}
+    reference = {"names": names(), "files": results(folder), "times": time_decoding(folder)}
     (folder / "reference.pickle").write_bytes(pickle.dumps(reference))
     print(f"recorded {len(reference['files'])} files")
 
@@ -205,8 +291,9 @@ def compare_files(folder):
     import numpy as np
 
     reference = pickle.loads((folder / "reference.pickle").read_bytes())
-    found, bad = results(folder), []
     print(f"FFmpeg {av.ffmpeg_version_info}")
+    compare_names(reference["names"])  # first: a missing decoder also stops the decoding below
+    found, bad = results(folder), []
     print(f"{'file':20} {'seconds':>8} {'samples':>9} {'largest difference (of 32768)':>30}")
     for name, (audio, seconds, split) in found.items():
         old_audio, old_seconds, old_split = reference["files"][name]
@@ -312,7 +399,11 @@ def packaged(dist):
 def main():
     commands = {
         "make": make,
-        "check": lambda folder: (compare_files(folder), compare_pause_detector(folder)),
+        "check": lambda folder: (
+            check_versions(),
+            compare_files(folder),
+            compare_pause_detector(folder),
+        ),
         "packaged": packaged,
     }
     if len(sys.argv) != 3 or sys.argv[1] not in commands:
