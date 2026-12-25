@@ -17,6 +17,7 @@ import av
 from helpers import wav
 
 from transcribey import diarize, install_diarizer
+from transcribey.audio import BadAudio
 
 SCRIPT = """#!{python}
 import sys, time, wave
@@ -111,7 +112,7 @@ class TurnsTest(unittest.TestCase):
             frame = av.VideoFrame(16, 16, "yuv420p")
             for packet in [*stream.encode(frame), *stream.encode(None)]:
                 out.mux(packet)
-        with self.assertRaisesRegex(RuntimeError, "no audio could be read from this file"):
+        with self.assertRaisesRegex(BadAudio, "No audio could be read"):
             diarize.turns(video, self.data, lambda: False)
         self.assertEqual(self.left_over(), [])
 

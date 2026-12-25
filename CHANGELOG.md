@@ -1,5 +1,15 @@
 # transcribey
 
+## 0.13.3
+
+### Patch Changes
+
+- A recording that can't be read no longer ends the run. The app transcribes the others, and at the end it names each file that it couldn't read and says why. A damaged or incomplete file doesn't show a graphics card error anymore.
+- **Stop** works within a few seconds, also while the app loads a model or reads a long recording.
+- With the models that aren't for Thai, a long recording needs much less memory.
+- A warning, such as why the app used the processor, stays on the page after the run.
+- In the Windows app, step 4 names the folder that holds your work.
+
 ## 0.13.1
 
 ### Patch Changes

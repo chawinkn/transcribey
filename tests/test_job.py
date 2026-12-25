@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeEngine, IsolatedEngine, pw, seg, texts, upload, w, wav
+from helpers import FakeEngine, IsolatedEngine, compressed, pw, seg, texts, upload, w, wav
 
-from transcribey import convert_model, diarize
+from transcribey import audio, convert_model, diarize
 from transcribey.models import MODEL_FILES
 from transcribey.project import Project
 from transcribey.transcribe import (
@@ -512,6 +512,124 @@ class JobTest(unittest.TestCase):
         job._thread.join(10)
         self.assertEqual(loaded, [str(folder)])
         self.assertEqual(job.status()["model"], "typhoon")
+
+
+class BadFileTest(unittest.TestCase):
+    """Damaged, empty, and incomplete files between good ones, read by the real decoder."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = Project(Path(tmp.name) / "work")
+        whole = compressed(Path(tmp.name) / "whole.flac", "flac")
+        for name, data in (
+            ("first.wav", wav()),
+            ("empty.wav", b""),
+            ("damaged.mp3", bytes(range(256)) * 40),
+            ("cut.flac", whole[: len(whole) * 6 // 10]),
+            ("last.wav", wav()),
+        ):
+            upload(self.p, name, data)
+        self.ids = [r["id"] for r in self.p.state()["recordings"]]
+        for rid in self.ids:
+            self.p.replace_lines(rid, [seg(0, "old")])
+
+    def run_job(self, engine_cls, **opts):
+        job = Job(self.p, engine_cls)
+        self.assertEqual(
+            job.start({"recordings": self.ids, "model": "reads", **opts}), {"ok": True}
+        )
+        job._thread.join(30)
+        return job.status()
+
+    def check(self, st, changed):
+        self.assertEqual((st["phase"], st["note"]), ("done", ""), st.get("error"))
+        self.assertEqual([u[:2] for u in st["unread"]], [
+            [self.ids[1], "empty"], [self.ids[2], "damaged"], [self.ids[3], "cut"],
+        ])  # fmt: skip
+        why = [u[2] for u in st["unread"]]
+        self.assertEqual(why[0], "The file is empty.")
+        self.assertIn("No audio could be read", why[1])
+        self.assertIn("damaged or incomplete after 00:0", why[2])
+        old = [rid for rid, text in texts(self.p) if text == "old"]
+        self.assertEqual(old, [i for i in self.ids if i not in changed])
+
+    def test_the_good_ones_are_transcribed_and_a_bad_one_is_no_graphics_failure(self):
+        # this engine says it is on a graphics card, and has no use_cpu to fall back with
+        self.check(self.run_job(IsolatedEngine), [self.ids[0], self.ids[4]])
+
+    def test_a_check_for_missed_speech_goes_on_too(self):
+        class Checking(FakeEngine):
+            def voice(self, path):
+                list(audio.frames(path))
+                return self.speech
+
+        self.check(self.run_job(Checking, check=True), self.ids[:0])
+        speech = [bool(self.p.recording(i).get("speech")) for i in self.ids]
+        self.assertEqual(speech, [True, False, False, False, True])
+
+    def test_splitting_speakers_goes_on_too(self):
+        for rid in self.ids:
+            self.p.update_recording(rid, split=True)
+
+        def turns(path, data_dir, cancelled):
+            list(audio.frames(path))
+            return [[0.0, 4.0, 0]]
+
+        with (
+            mock.patch.object(diarize, "diarizer_state", return_value="installed"),
+            mock.patch.object(diarize, "turns", turns),
+        ):
+            st = self.run_job(FakeEngine)
+        self.assertEqual((st["phase"], st["failed"], len(st["unread"])), ("done", None, 3))
+
+    def test_a_missing_audio_copy_is_named_too(self):
+        self.p.audio(self.ids[0])[0].unlink()
+        st = self.run_job(IsolatedEngine)
+        self.assertEqual(st["unread"][0][2], "The audio file for first is missing.")
+        self.assertEqual(st["phase"], "done")
+
+
+class StopTest(unittest.TestCase):
+    setUp = JobTest.setUp
+
+    def test_stop_ends_a_run_at_any_moment_and_the_next_run_works(self):
+        job = Job(self.p, IsolatedEngine)
+        for model in ("hang-load", "hang-read", "hang-voice"):
+            with self.subTest(model=model):
+                start = {"recordings": [self.sid], "model": model, "device": "cpu"}
+                self.assertEqual(job.start(start), {"ok": True})
+                time.sleep(2)  # the child is up and at its long step
+                t = time.time()
+                job.cancel()
+                job._thread.join(10)
+                self.assertLess(time.time() - t, 5.0)
+                st = job.status()
+                self.assertEqual((st["phase"], st["running"], st["note"]), ("cancelled", False, ""))
+                self.assertEqual([t for _, t in texts(self.p)], ["old"])
+        job.start({"recordings": [self.sid], "model": "ok", "device": "cpu"})
+        job._thread.join(10)
+        self.assertEqual(job.status()["phase"], "done")
+
+
+class WarningTest(unittest.TestCase):
+    setUp = JobTest.setUp
+
+    def test_warnings_add_up_and_a_later_run_on_the_same_engine_repeats_them(self):
+        class Slow(FakeEngine):
+            def __init__(self, model_name, prefer_cpu, on_status, cancelled=None):
+                self.device = "cpu"
+                on_status(note="Could not use the graphics card.")
+
+            def voice(self, path):
+                raise RuntimeError("vad broke")
+
+        job = Job(self.p, Slow)
+        for _ in range(2):
+            job.start({"recordings": [self.sid], "model": "m"})
+            job._thread.join(10)
+            note = job.status()["note"]
+            self.assertTrue(note.startswith("Could not use the graphics card. Could not check a"))
 
 
 class SplitJobTest(unittest.TestCase):

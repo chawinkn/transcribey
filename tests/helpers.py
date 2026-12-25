@@ -5,7 +5,7 @@ import wave
 from pathlib import Path
 from unittest import mock
 
-from transcribey import project
+from transcribey import audio, project
 from transcribey.transcribe import (
     ProcessEngine,
 )
@@ -36,6 +36,22 @@ def seg(start, text, conf=-0.3, no_speech=0.0):
     return {"start": start, "end": start + 1, "text": text, "conf": conf, "no_speech": no_speech}
 
 
+def compressed(path, codec, seconds=4.0):
+    """A file of noise, so that its size grows with its length."""
+    import av
+    import numpy as np
+
+    noise = np.random.default_rng(0).integers(-8000, 8000, int(seconds * 16000), dtype="int16")
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream(codec, rate=16000)
+        stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(noise[None, :], format="s16", layout="mono")
+        frame.sample_rate = 16000
+        for packet in [*stream.encode(frame), *stream.encode(None)]:
+            out.mux(packet)
+    return Path(path).read_bytes()
+
+
 class ChildEngine:
     """Runs inside the child process of ProcessEngine; some model names crash it the way a CUDA
     abort does."""
@@ -45,6 +61,8 @@ class ChildEngine:
     def __init__(self, model_name, prefer_cpu, on_status):
         if model_name == "crash-on-load" and not prefer_cpu:
             os._exit(134)
+        if model_name == "hang-load":
+            time.sleep(60)
         self.model_name, self.device, self.language = (
             model_name,
             "cpu" if prefer_cpu else "cuda",
@@ -53,6 +71,10 @@ class ChildEngine:
         on_status(message=f"loaded on {self.device}")
 
     def transcribe(self, path, language, prompt, clip=None):
+        if self.model_name == "hang-read":
+            time.sleep(60)
+        if self.model_name == "reads":
+            list(audio.frames(path))
         if self.model_name == "clip":
             return 4.0, iter([seg(clip[0] if clip else 0, f"clip {clip}")])
         if self.model_name == "crash-always":
@@ -73,6 +95,8 @@ class ChildEngine:
         return 4.0, gen()
 
     def voice(self, path):
+        if self.model_name == "hang-voice":
+            time.sleep(60)
         if self.model_name == "crash-in-voice":
             os._exit(134)
         if self.model_name == "bad-voice":
@@ -94,7 +118,7 @@ class FakeEngine:
     speech = [[0.0, 3.5]]
     job = None
 
-    def __init__(self, model_name, prefer_cpu, on_status):
+    def __init__(self, model_name, prefer_cpu, on_status, cancelled=None):
         self.device = "cpu"
 
     @staticmethod

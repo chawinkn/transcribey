@@ -4,6 +4,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +18,7 @@ from helpers import FakeEngine, hold_open, seg, upload, wav
 from test_diarize import archive
 
 from transcribey import diarize, fetch, install_diarizer, models, project, server, transcribe
+from transcribey.audio import BadAudio
 from transcribey.project import Project
 from transcribey.transcribe import Job
 
@@ -34,9 +36,9 @@ class PageTest(unittest.TestCase):
         # Chrome's child processes can still write to their profile for a moment
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def serve(self):
+    def serve(self, engine_cls=FakeEngine):
         p = Project(self.tmp / "work")
-        srv = server.make_server("127.0.0.1", 0, p, Job(p, FakeEngine))
+        srv = server.make_server("127.0.0.1", 0, p, Job(p, engine_cls))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.installs.close)
@@ -179,6 +181,29 @@ class PageTest(unittest.TestCase):
         self.installed_splitting(p)
         self.drive("deleteSplitting", url)
         self.assertFalse(diarize.diarizer_dir(p.dir).exists())
+
+    def test_files_that_cannot_be_read_and_the_warning_stay_on_the_page(self):
+        class Fallback(FakeEngine):
+            def __init__(self, model_name, prefer_cpu, on_status, cancelled=None):
+                self.device = "cpu"
+                on_status(note="Could not use the graphics card (no memory).")
+
+            def transcribe(self, path, language, prompt, clip=None):
+                if not path.stat().st_size:
+                    raise BadAudio("The file is empty.")
+                return super().transcribe(path, language, prompt, clip)
+
+        p, url = self.serve(Fallback)
+        upload(p, "good.wav", wav()), upload(p, "broken.wav", b"")
+        p.replace_lines(p.state()["recordings"][1]["id"], [seg(0, "from before")])
+        with mock.patch.object(models, "load_dir", lambda *a: self.tmp):
+            self.drive("unreadFile", url)
+
+    def test_the_windows_app_names_its_own_data_folder(self):
+        _, url = self.serve()
+        self.drive("folderFromSource", url)
+        with mock.patch.object(sys, "frozen", True, create=True):
+            self.drive("folderPackaged", url)
 
     def test_the_busy_bar_fades_with_reduced_motion(self):
         _, url = self.serve()

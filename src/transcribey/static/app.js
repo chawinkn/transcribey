@@ -188,6 +188,7 @@
           ),
         ),
       );
+    if (e.packaged) $("#dataFolder").textContent = "%LOCALAPPDATA%\\Transcribey";
     renderInstalls();
   }
 
@@ -1224,7 +1225,16 @@
     $("#live").textContent = "";
     for (const r of j.recent || []) $("#live").append(el("div", {}, r));
   }
-  function endBox(j, skipped) {
+  function unreadList(unread) {
+    if (!unread.length) return null;
+    return el(
+      "div",
+      {},
+      "Could not read these recordings, so nothing changed there:",
+      el("ul", {}, ...unread.map(([, name, why]) => el("li", {}, code(name), `: ${why}`))),
+    );
+  }
+  function endBox(j, skipped, unread) {
     if (j.phase === "error") {
       const split = j.failed === "split";
       return [
@@ -1235,6 +1245,7 @@
           split ? "Finding who speaks stopped with an error. " : "Whisper stopped with an error. ",
         ),
         j.error,
+        unreadList(unread),
         el(
           "p",
           { class: "small" },
@@ -1258,16 +1269,25 @@
       return [
         "warn",
         "Stopped. Recordings that finished were saved; the one in progress kept its previous lines.",
+        unreadList(unread),
       ];
-    if (skipped.length) {
+    const failed = skipped.length + unread.length;
+    if (failed) {
       const one = skipped.length === 1;
       return [
         "warn",
-        el("b", {}, "Not everything was transcribed. "),
-        "No speakers were found in ",
-        codes(skipped.map((id) => rec(id)?.name || "?")),
-        `, so nothing changed there. To transcribe ${one ? "it" : "them"} anyway, choose one person ${one ? "" : "for each "}under Who speaks, then start again.`,
-        j.ids.length > skipped.length ? " The other recordings are done." : null,
+        el("b", {}, j.check ? "Not fully checked. " : "Not everything was transcribed. "),
+        skipped.length
+          ? el(
+              "div",
+              {},
+              "No speakers were found in ",
+              codes(skipped.map((id) => rec(id)?.name || "?")),
+              `, so nothing changed there. To transcribe ${one ? "it" : "them"} anyway, choose one person ${one ? "" : "for each "}under Who speaks, then start again.`,
+            )
+          : null,
+        unreadList(unread),
+        j.ids.length > failed ? "The other recordings are done." : null,
       ];
     }
     if (j.phase !== "done") return null;
@@ -1289,21 +1309,25 @@
     chkNote = j.check ? j.error || j.note || "" : "";
     $("#review").open = false;
     $("#job").classList.add("hide");
-    const skipped = (j.phase === "done" && j.skipped) || [];
+    const skipped = (j.phase === "done" && j.skipped) || [],
+      unread = j.unread || [],
+      left = [...skipped, ...unread.map(([id]) => id)]; // nothing changed in these
     $("#jobEnd").textContent = "";
-    const box = endBox(j, skipped);
+    const box = endBox(j, skipped, unread);
     if (box) {
       const [kind, ...content] = box;
       $("#jobEnd").append(el("div", { class: `box ${kind}` }, ...content));
     }
-    if (j.phase === "done" && !(skipped.length && skipped.length === j.ids.length))
+    // a run's warnings, such as why it used the processor; a check shows them as its result
+    if (j.note && !j.check) $("#jobEnd").append(el("div", { class: "box warn" }, j.note));
+    if (j.phase === "done" && !(left.length && left.length === j.ids.length))
       $("#newTag").hidden = false;
     // a failed or skipped Recording stays ticked, ready to start again
     const full = !j.check && !j.stretch;
     if (j.phase !== "error") picks.clear();
-    if (full) for (const id of j.phase === "error" ? j.ids || [] : skipped) picks.set(id, true);
+    if (full) for (const id of j.phase === "error" ? j.ids || [] : left) picks.set(id, true);
     if (j.phase === "done" && full)
-      for (const id of j.ids || []) if (!skipped.includes(id)) modeWas.delete(id);
+      for (const id of j.ids || []) if (!left.includes(id)) modeWas.delete(id);
     await refresh();
   }
 
