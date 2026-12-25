@@ -321,8 +321,9 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   the engine's process. `--convert SRC DST` only runs `convert_weights`, and exits with 1 and a
   traceback on failure, because an unhandled exception would open a dialog.
 - One copy runs at a time: a named mutex, which the installer checks as `AppMutex`. A second start
-  brings the first window to the front. While the first copy shows no window (it starts or closes),
-  the second one waits up to `WAIT_SECONDS`, takes over if the mutex comes free, and else says so.
+  brings the first window, or a message box of that copy, to the front. While the first copy shows
+  neither (it starts or closes), the second one waits up to `WAIT_SECONDS`, takes over if the mutex
+  comes free, and else says so.
 - The package holds no NVIDIA files: the card is used only with the files of the data folder
   (`nvidia.usable()`).
 - Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
@@ -336,19 +337,31 @@ The NVIDIA files that let CTranslate2 use a card on Windows: `cublas64_12.dll` a
   `beforeunload`), or gives no answer in `PAGE_SECONDS`, the window shows again and asks first. The
   handler is on the form's `FormClosing`, so that a Windows shutdown or log-off closes at once, also
   while a question is open.
-- When another process holds the data folder (the `transcribey` command pointed at it), `run()`
-  shows why in a message box and opens no window.
+- When another process holds the data folder (the `transcribey` command pointed at it), or the
+  project or lock file can't be opened, `run()` shows why in a message box, leaves the files alone,
+  and opens no window.
 - `packaging/transcribey.spec` builds the one-folder app, with the license files of what it holds
-  in `licenses/`. `launch.py` is its entry script. `installer.iss` (Inno Setup) makes the per-user
-  setup file, which leaves the data folder alone on uninstall.
+  in `licenses/`. It leaves out ONNX Runtime: `pause_detector.py`, a runtime hook, takes the place of
+  the `onnxruntime` module and runs faster-whisper's Silero VAD with NumPy. `launch.py` is its entry
+  script. `installer.iss` (Inno Setup) makes the per-user setup file, which leaves the data folder
+  alone on uninstall.
 - `packaging/smoke_test.py` installs the app, tests it (through the page's DevTools port too), saves
   exports with real mouse input, splits the speakers of a clip with two voices, opens it again offline
   to check that the data and the downloaded model are reused, checks the window on three screen
   sizes, and times each start. It also closes and reopens the app at once, starts it while another
-  program holds the data folder, closes it with an unsaved edit, cancels and repeats a log-off under a
-  running job, starts over while an audio copy is held open, and uninstalls it. With `NVIDIA_FILES`
+  program holds the data folder, the project file, or the lock file, uploads a Speex file, closes it
+  with an unsaved edit, cancels and repeats a log-off under a running job, starts over while an audio
+  copy is held open, and uninstalls it. With `NVIDIA_FILES`
   set, it also loads the real NVIDIA files in the installed app and deletes them. With `typhoon`, it
   only downloads and converts that model, and transcribes a clip with it.
-- `.github/workflows/windows.yml` runs all of this, fails when the setup file is over 80 MB, and
-  drafts a release on a `v*` tag. The Typhoon test downloads 6.2 GB, so a pull request runs it only
-  with the label `test-conversion`.
+- `packaging/media/build.py` builds the app's own PyAV against an FFmpeg under the LGPL that has every
+  demuxer and audio decoder for files, and no video decoders, encoders, muxers, or outside libraries.
+  It leaves the wheel and both source archives in `build/media/dist`, which the workflow caches.
+  Python and Docker installs keep the official wheel.
+- `packaging/check_media.py` compares that PyAV with the official one on one file per format and on
+  damaged files, and the pause detector with ONNX Runtime. `packaged` checks that the built app holds
+  that PyAV, its license, and no ONNX Runtime. `report_size.py` prints the size of each part.
+- `.github/workflows/windows.yml` runs all of this, fails when the setup file is over 45 MiB, and
+  drafts a release on a `v*` tag, with the setup file and the FFmpeg and PyAV source archives. The
+  release waits for the installer job and the Typhoon job. The Typhoon test downloads 6.2 GB, so a
+  pull request runs it only with the label `test-conversion`.

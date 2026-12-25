@@ -196,7 +196,7 @@ Limits:
 
 - It finds at most eight speakers, and you can't tell it how many there are.
 - When two people talk at the same time, the line goes to one of them.
-- It's tested on Linux only. The installer also picks builds for macOS and Windows, which are untested.
+- It's tested on Linux, and on Windows with two synthetic voices. The installer also picks a build for macOS, which is untested.
 
 ## Development
 
@@ -211,7 +211,7 @@ git config core.hooksPath .githooks        # set up pre-commit hook
 |---|---|
 | `src/transcribey/__main__.py` | CLI entry point and server startup |
 | `src/transcribey/desktop.py` | Entry point of the Windows app |
-| `packaging/` | PyInstaller spec, Windows installer script, and smoke test |
+| `packaging/` | Windows app: PyInstaller spec, installer script, audio-only FFmpeg build, and tests |
 | `src/transcribey/project.py` | State persistence, review rules, exports |
 | `src/transcribey/transcribe.py` | Engine worker, Whisper loading, background jobs |
 | `src/transcribey/server.py` | HTTP server, API routes, Range audio streaming |
