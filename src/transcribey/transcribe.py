@@ -65,8 +65,12 @@ DECODE = dict(
     no_repeat_ngram_size=10,
 )
 
-# LINE_MAX is the length of a Thai window, so that a full window is not cut again.
+# LINE_MAX is the length of a window, so that a full window is not cut again.
 LINE_GAP, LINE_MAX = 0.6, 15.0
+WINDOW = 15
+
+# Windows decoded at once. 4 fits a card with 6 GB; batching saves little on the processor.
+BATCH = {"cuda": 4, "cpu": 4}
 
 # PONYTAIL: the part is cut out of the audio, not given as clip_timestamps, because
 # faster-whisper ignores vad_filter when clip_timestamps is set, and VAD is what keeps silence
@@ -290,6 +294,25 @@ def _leading_terms(vocabulary, limit):
     return vocabulary[: comma if comma > 0 else limit]
 
 
+def _batched_segments(reader, audio, options, batch, segments, on_smaller):
+    """The segments of a batched read. When the graphics card runs out of memory, read again one
+    window at a time and pass over what was already given."""
+    done = 0.0
+    while True:
+        try:
+            for s in segments:
+                if s.start >= done - 0.01:
+                    done = s.end
+                    yield s
+            return
+        except RuntimeError as e:
+            if batch == 1 or "out of memory" not in str(e):
+                raise
+            batch = 1
+            on_smaller()
+            segments = reader.transcribe(audio, batch_size=batch, **options)[0]
+
+
 class WhisperEngine:
     def __init__(self, model_name, prefer_cpu, on_status):
         self.model_name = model_name
@@ -297,6 +320,7 @@ class WhisperEngine:
         self.device = None
         self.language = ""
         self._model = None
+        self._one_window = False  # the graphics card ran out of memory with more
         self._load(prefer_cpu)
 
     @staticmethod
@@ -337,6 +361,13 @@ class WhisperEngine:
                 )
         raise last
 
+    def _use_one_window(self):
+        self._one_window = True
+        self.on_status(
+            note="The graphics card ran out of memory. Reading one part at a time, "
+            "which is slower."
+        )
+
     def use_cpu(self):
         self._model = None  # free the graphics card memory first
         self._load(True)
@@ -357,7 +388,9 @@ class WhisperEngine:
             chunks.append(f.to_ndarray().reshape(-1))
         if not chunks:
             raise RuntimeError("no audio could be read from this file")
-        return np.concatenate(chunks).astype(np.float32) / 32768.0
+        audio = np.concatenate(chunks).astype(np.float32)
+        audio /= 32768.0  # in place: a long recording is hundreds of MB
+        return audio
 
     def transcribe(self, audio_path, language, prompt, clip=None):
         """(duration in seconds of the whole audio, iterator of {start, end, text, conf, no_speech,
@@ -368,24 +401,26 @@ class WhisperEngine:
         if clip:
             lo = max(0.0, clip[0] - CLIP_PAD)
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
-        # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more. The Thai
-        # models write no time marks, so the plain reader can end a window inside a word; the
-        # batched one ends it at a pause where there is one. The vocabulary goes into hotwords
-        # only: with initial_prompt too, a window's prompt holds it twice.
-        reader, reader_options = self._model, {}
+        # Every model reads through the batched pipeline, in windows that end at a pause where
+        # there is one. Whisper writes at most 224 tokens per window, and 30 s of Thai can need
+        # more. The Thai models write no time marks; the others do, so their Lines break at
+        # sentences. The vocabulary goes into hotwords only: with initial_prompt too, a window's
+        # prompt holds it twice.
+        from faster_whisper import BatchedInferencePipeline
+
+        options = dict(chunk_length=WINDOW, **DECODE)
         name = Path(self.model_name).name
         if name in models.THAI_MODELS:
             prompt = _leading_terms(prompt, models.MODEL_INFO[name]["vocabulary_max"])
-            from faster_whisper import BatchedInferencePipeline
-
-            reader = BatchedInferencePipeline(self._model)
-            reader_options = dict(batch_size=1, chunk_length=15)
-        segments, info = reader.transcribe(
-            audio,
-            language=language or None,
-            hotwords=prompt or None,
-            **reader_options,
-            **DECODE,
+        else:
+            options["without_timestamps"] = False
+        options.update(language=language or None, hotwords=prompt or None)
+        reader = BatchedInferencePipeline(self._model)
+        batch = 1 if self._one_window else BATCH[self.device]
+        segments, info = reader.transcribe(audio, batch_size=batch, **options)
+        options["language"] = getattr(info, "language", None) or options["language"]
+        segments = _batched_segments(
+            reader, audio, options, batch, segments, self._use_one_window
         )
         self.language = getattr(info, "language", "")
         return total, (
