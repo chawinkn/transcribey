@@ -324,6 +324,33 @@ class RemoveTest(Base):
             self.assertIsNone(self.installs.remove("small"))
             self.assertEqual(self.entries(), [])
 
+    def test_an_idle_model_is_deleted_and_can_be_downloaded_and_run_again(self):
+        self.write()
+        self.run_job("small")
+        self.assertIsNone(self.installs.remove("small"))
+        self.assertIsNone(self.job._engine)
+        self.assertIn("is not downloaded", self.run_job("small")["error"])
+        self.assertIsNone(self.installs.add("small"))
+        self.wait()
+        self.assertEqual(self.run_job("small"), {"ok": True})
+
+    def test_the_last_model_leaves_none_after_a_restart(self):
+        self.write()
+        self.assertIsNone(self.installs.remove("small"))
+        catalog = models.model_catalog(Project(self.data).dir)
+        self.assertEqual({m["state"] for m in catalog}, {"missing"})
+        self.assertFalse(any(m["removable"] for m in catalog))
+
+    def test_a_model_is_deleted_while_another_downloads(self):
+        self.write("medium")
+        self.gate.clear()
+        self.installs.add("small")
+        self.wait(phases=("downloading",))
+        self.assertIsNone(self.installs.remove("medium"))
+        self.gate.set()
+        self.assertEqual(self.wait()["phase"], "done")
+        self.assertEqual(self.entries(), ["small"])
+
     def test_a_cached_model_is_installed_and_cannot_be_deleted(self):
         self.cached.add("someone/model")
         entry = next(m for m in models.model_catalog(self.data) if m["name"] == "small")

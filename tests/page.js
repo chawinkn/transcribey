@@ -186,6 +186,46 @@ const scenarios = {
     await until(`${host}.querySelector("button").textContent.startsWith("Download")`);
     if (Date.now() - stopped > 2000) throw new Error("Stop took over two seconds");
   },
+  async deleteModels() {
+    const row = (name) => `document.querySelector('.mrow[data-name="${name}"]')`;
+    const trash = (name) => `${row(name)}?.querySelector(".trash")`;
+    const message = `document.querySelector("#dlgMsg").textContent`;
+    const said = `document.querySelector("#instLive").textContent`;
+    const remove = async (name) => {
+      await run(`${trash(name)}.click()`);
+      await until(`document.querySelector("#dlg").open`);
+      return run(message);
+    };
+    const confirm = async (name) => {
+      await run(`document.querySelector("#dlgOk").click()`);
+      await until(`!${trash(name)} && ${said}.includes("is deleted")`);
+      await expect(`document.activeElement === ${row(name)}.querySelector(".mact button")`);
+    };
+    // without a card, Whisper Small is the one in use
+    await until(`${trash("small")} && ${row("small")}.textContent.includes("In use")`);
+    let asked = await remove("small");
+    if (!asked.includes("The app then uses Whisper Medium.")) throw new Error(asked);
+    await confirm("small");
+    await expect(`${said}.includes("The app then uses Whisper Medium.")`);
+    await expect(`${row("medium")}.textContent.includes("In use")`);
+    asked = await remove("medium");
+    if (!asked.includes("No speech model is left")) throw new Error(asked);
+    await confirm("medium");
+    const firstStart = async () => {
+      await until(`document.body?.classList.contains("ready") && ${row("small")}`);
+      await expect(`!document.querySelector(".mrow.on") && !document.querySelector(".mrow .trash")`);
+      await expect(`[...document.querySelectorAll(".mrow .mact button")].every((b) =>
+        b.textContent.includes("Download"))`);
+      await expect(`document.querySelector("#go").disabled`);
+      await expect(
+        `document.querySelector("#goNeed").textContent === "Download a speech model first."`,
+      );
+    };
+    await firstStart();
+    await run(`window.old = true, location.reload()`);
+    await until(`!window.old`);
+    await firstStart();
+  },
   async reducedMotion() {
     await until(`document.body?.classList.contains("ready")`);
     await send("Emulation.setEmulatedMedia", {

@@ -16,7 +16,7 @@ from unittest import mock
 from helpers import FakeEngine, hold_open, seg, upload, wav
 from test_diarize import archive
 
-from transcribey import diarize, fetch, install_diarizer, project, server
+from transcribey import diarize, fetch, install_diarizer, models, project, server, transcribe
 from transcribey.project import Project
 from transcribey.transcribe import Job
 
@@ -134,6 +134,23 @@ class PageTest(unittest.TestCase):
             sorted(f.name for f in (self.tmp / "work").iterdir()),
             ["audio", "project.json", "transcribey.lock"],
         )
+
+    def test_the_model_in_use_can_be_deleted_down_to_the_last_one(self):
+        p, url = self.serve()
+        upload(p, "a.wav", wav())
+        p.replace_lines(p.state()["recordings"][0]["id"], [seg(0, "kept")])
+        for name in ("small", "medium"):
+            folder = models.model_dir(p.dir, name)
+            folder.mkdir(parents=True)
+            for file in models.MODEL_INFO[name]["source"]["files"]:
+                (folder / file).write_bytes(b"x")
+        with (
+            mock.patch.object(models, "cached_dir", lambda source: None),
+            mock.patch.object(transcribe, "cuda_count", lambda: 0),
+        ):
+            self.drive("deleteModels", url)
+        self.assertEqual(list((p.dir / "models").iterdir()), [])
+        self.assertEqual([ln["text"] for ln in p.state()["lines"]], ["kept"])
 
     def test_the_busy_bar_fades_with_reduced_motion(self):
         _, url = self.serve()
