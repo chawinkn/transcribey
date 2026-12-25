@@ -271,6 +271,8 @@ Speaker splitting runs NVIDIA Nemotron 3 Diarization through sherpa-onnx's
 - Data is in `%LOCALAPPDATA%\Transcribey`. The server takes port 48765, so the page's
   `localStorage` survives, or any free port when that is taken.
 - The window is pywebview with WebView2. Without WebView2, a message box links to its download.
+  Before it shows, `fit_to_screen()` shrinks it to the screen's working area if needed and centers
+  it there, because pywebview does neither.
 - Closing asks first while a job or a download runs. A confirmed close hides the window, takes the
   focus from the field in use so that its name saves, waits `SAVE_SECONDS` for the page to save, and
   then destroys the window. The handler is on the form's `FormClosing`, so that a Windows shutdown

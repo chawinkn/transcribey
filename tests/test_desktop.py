@@ -9,6 +9,7 @@ import unittest
 import urllib.request
 from contextlib import redirect_stderr
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import FakeEngine
@@ -39,6 +40,24 @@ class ListenTest(unittest.TestCase):
             self.assertNotIn(port, (0, taken.getsockname()[1]))
 
 
+def area(x, y, width, height):
+    return SimpleNamespace(X=x, Y=y, Width=width, Height=height)
+
+
+class FittedTest(unittest.TestCase):
+    def test_the_window_is_no_larger_than_the_area_and_centered_in_it(self):
+        for window, space, expected in (
+            ((1100, 800), (0, 0, 1920, 1040), (410, 120, 1100, 800)),
+            ((1100, 800), (0, 0, 1366, 728), (133, 0, 1100, 728)),
+            ((1650, 1200), (0, 0, 1920, 1008), (135, 0, 1650, 1008)),
+            ((1100, 800), (0, 0, 1024, 728), (0, 0, 1024, 728)),
+            ((1100, 800), (60, 40, 1860, 1000), (440, 140, 1100, 800)),
+            ((1100, 800), (-1366, 0, 1366, 728), (-1233, 0, 1100, 728)),
+        ):
+            with self.subTest(window=window, space=space):
+                self.assertEqual(desktop.fitted(*window, area(*space)), expected)
+
+
 class RunTest(unittest.TestCase):
     def test_the_window_shows_the_page_and_closing_it_stops_the_server(self):
         tmp = tempfile.TemporaryDirectory()
@@ -46,11 +65,22 @@ class RunTest(unittest.TestCase):
         webview, seen = mock.MagicMock(), {}
         webview.settings = {}
         window = webview.create_window.return_value
+        window.native.Width, window.native.Height = 1100, 800
+        forms = mock.MagicMock()
+        forms.Screen.FromControl.return_value.WorkingArea = area(0, 0, 1366, 728)
         form_closing = window.native.FormClosing
         hooks = []
         window.events.before_show.__iadd__.side_effect = lambda hook: hooks.append(hook)
         for patcher in (
             mock.patch.dict(os.environ),
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "System": mock.MagicMock(),
+                    "System.Windows": mock.MagicMock(),
+                    "System.Windows.Forms": forms,
+                },
+            ),
             mock.patch.object(desktop.server, "stop_work", wraps=desktop.server.stop_work),
         ):
             patcher.start()
@@ -71,6 +101,7 @@ class RunTest(unittest.TestCase):
             urllib.request.urlopen(seen["url"], timeout=1)
         desktop.server.stop_work.assert_called_once()
         form_closing.__iadd__.assert_called_once()
+        window.native.SetBounds.assert_called_once_with(133, 0, 1100, 728)
         self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "-1")
 
 
