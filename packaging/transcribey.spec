@@ -25,6 +25,11 @@ a = Analysis(
 )
 
 
+# CTranslate2 loads cuDNN only for a graphics card, which the app does not use
+for toc in (a.binaries, a.datas):
+    toc[:] = [entry for entry in toc if not Path(entry[0]).name.lower().startswith("cudnn")]
+
+
 def licenses():
     """The license files of every distribution in the bundle, and a list of those without one."""
     owners = {

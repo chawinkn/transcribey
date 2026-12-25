@@ -312,6 +312,16 @@ def test(setup, tmp, shot):
     for path in (EXE, SHORTCUT):
         if not path.is_file():
             fail(f"{path} is missing")
+    unwanted = [
+        str(p)
+        for p in PROGRAM.rglob("*")
+        if (name := p.name.lower()).startswith(("cublas", "cudnn", "cudart", "nvidia"))
+        or "sherpa" in name
+        or "nemotron" in name
+        or name in ("model.bin", "model.onnx")
+    ]
+    if unwanted:
+        fail(f"files that the app must not hold: {', '.join(unwanted)}")
     program = EXE.read_bytes()
     header = struct.unpack_from("<I", program, 0x3C)[0]
     subsystem = struct.unpack_from("<H", program, header + 92)[0]
