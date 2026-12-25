@@ -67,7 +67,8 @@ class RunTest(unittest.TestCase):
         webview.settings = {}
         window = webview.create_window.return_value
         window.native.Width, window.native.Height = 1100, 800
-        forms = mock.MagicMock()
+        microsoft, drawing, forms = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
+        changed = microsoft.SystemEvents.UserPreferenceChanged
         forms.Screen.FromControl.return_value.WorkingArea = area(0, 0, 1366, 728)
         form_closing = window.native.FormClosing
         hooks = []
@@ -77,7 +78,10 @@ class RunTest(unittest.TestCase):
             mock.patch.dict(
                 sys.modules,
                 {
+                    "Microsoft": mock.MagicMock(),
+                    "Microsoft.Win32": microsoft,
                     "System": mock.MagicMock(),
+                    "System.Drawing": drawing,
                     "System.Windows": mock.MagicMock(),
                     "System.Windows.Forms": forms,
                 },
@@ -103,6 +107,34 @@ class RunTest(unittest.TestCase):
         desktop.server.stop_work.assert_called_once()
         form_closing.__iadd__.assert_called_once()
         window.native.SetBounds.assert_called_once_with(133, 0, 1100, 728)
+        changed.__iadd__.assert_called_once()
+        color = webview.create_window.call_args.kwargs["background_color"]
+        self.assertEqual(color, desktop.background())
+
+        repaint = changed.__iadd__.call_args.args[0]  # as when the Windows theme changes
+        with mock.patch.object(desktop, "background", return_value="#123456"):
+            repaint(None, None)
+        drawing.ColorTranslator.FromHtml.assert_called_once_with("#123456")
+        painted = drawing.ColorTranslator.FromHtml.return_value
+        self.assertIs(window.native.BackColor, painted)
+        self.assertIs(window.native.browser.webview.DefaultBackgroundColor, painted)
+
+
+class BackgroundTest(unittest.TestCase):
+    def color(self, value):
+        winreg = mock.MagicMock()
+        winreg.QueryValueEx.side_effect = [value]
+        with mock.patch.dict(sys.modules, {"winreg": winreg}):
+            return desktop.background()
+
+    def test_it_is_the_page_color_of_the_windows_app_theme(self):
+        css = (Path(desktop.__file__).parent / "static" / "style.css").read_text(encoding="utf-8")
+        light, dark = (part.split(";")[0] for part in css.split("--bg: ")[1:3])
+        self.assertEqual(self.color((1, 4)), light)
+        self.assertEqual(int(self.color((0, 4))[1:], 16), int(dark[1:] * 2, 16))
+
+    def test_an_unset_theme_is_light(self):
+        self.assertEqual(self.color(FileNotFoundError()), desktop.LIGHT)
 
 
 class FolderInUseTest(unittest.TestCase):
