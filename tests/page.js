@@ -163,6 +163,8 @@ const scenarios = {
       await until(`document.querySelector("#dlg").open`);
       await expect(`document.querySelector("#dlgMsg").textContent.includes("${tmp}/work/audio")`);
       await run(`document.querySelector("#dlgOk").click()`);
+      // the dialog's close event comes a task later, and would answer the next question
+      await run(`new Promise((done) => setTimeout(done, 100))`);
     }
     if (seen.join() !== "," || seen.length !== 2) throw new Error(`the player held ${seen}`);
   },

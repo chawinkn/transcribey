@@ -86,15 +86,16 @@
       ". Transcribey deletes them the next time it starts, or when you next click Start over.",
     ]);
   async function save(path, body) {
-    let saved = true;
+    let saved = true,
+      left = null;
     try {
-      const reply = await api(path, body);
-      if (reply.left) await tellLeft(reply.left);
+      left = (await api(path, body)).left;
     } catch (e) {
       saved = false;
       await tell(e.message);
     }
     await refresh();
+    if (left) await tellLeft(left);
     return saved;
   }
   // a picked option can still hold the focus, so look up to its select
