@@ -1,20 +1,15 @@
 # transcribey
 
-## 0.13.1
-
-### Patch Changes
-
-- [#83](https://github.com/chawinkn/transcribey/pull/83) [`46465e8`](https://github.com/chawinkn/transcribey/commit/46465e8ec23b30e93092479af323a05512e483ca) Thanks [@chawinkn](https://github.com/chawinkn)! - The window of the Windows app opens in the middle of the screen, and no longer extends past the edges or under the taskbar on a small or scaled screen ([#81](https://github.com/chawinkn/transcribey/issues/81)).
-
 ## 0.13.0
 
 ### Minor Changes
 
-- [#78](https://github.com/chawinkn/transcribey/pull/78) [`637381d`](https://github.com/chawinkn/transcribey/commit/637381d30ec7e24d2b41630f4c03307454865a32) Thanks [@chawinkn](https://github.com/chawinkn)! - Install Transcribey on 64-bit Windows from one setup file, without Python, Docker, a terminal, or administrator rights. The app opens in its own window. The setup file holds no speech models: you download each one once from step 2, and it stays on your computer, also after an update or uninstall. The setup file holds nothing from NVIDIA. The setup file isn't signed, so Windows can show a warning before it runs ([#74](https://github.com/chawinkn/transcribey/issues/74)).
+- [#78](https://github.com/chawinkn/transcribey/pull/78) [`637381d`](https://github.com/chawinkn/transcribey/commit/637381d30ec7e24d2b41630f4c03307454865a32), [#83](https://github.com/chawinkn/transcribey/pull/83) [`46465e8`](https://github.com/chawinkn/transcribey/commit/46465e8ec23b30e93092479af323a05512e483ca) Thanks [@chawinkn](https://github.com/chawinkn)! - Install Transcribey on 64-bit Windows from one setup file, without Python, Docker, a terminal, or administrator rights. The app opens in its own window, which fits the screen also when that is small or scaled. The setup file holds no speech models: you download each one once from step 2, and it stays on your computer, also after an update or uninstall. The setup file holds nothing from NVIDIA. The setup file isn't signed, so Windows can show a warning before it runs ([#74](https://github.com/chawinkn/transcribey/issues/74), [#81](https://github.com/chawinkn/transcribey/issues/81)).
 - [#82](https://github.com/chawinkn/transcribey/pull/82) [`87d967c`](https://github.com/chawinkn/transcribey/commit/87d967c7cdcfa19bc0b6f19bcdcba624c4b8d4b5) Thanks [@chawinkn](https://github.com/chawinkn)! - Use your NVIDIA graphics card in the Windows app. When the computer has a supported card, step 2 offers NVIDIA's files as a 0.6 GB download that takes 0.8 GB of disk space, and the next transcription uses the card without a restart. With less than 5.5 GB of graphics memory, the app starts with Whisper Small, because the large models don't fit. You can delete the files from the same place ([#75](https://github.com/chawinkn/transcribey/issues/75)).
 
 ### Patch Changes
 
+- [#79](https://github.com/chawinkn/transcribey/pull/79) [`0990e79`](https://github.com/chawinkn/transcribey/commit/0990e79704084bdf5ba52bf11bcd37322a618155) Thanks [@chawinkn](https://github.com/chawinkn)! - Transcribey no longer loses your work in these cases. An edit that can't be saved stays on the page, and the page saves it again later. If the project file is damaged, Transcribey keeps it and tells you, instead of writing over it. An upload that is damaged or cut short adds nothing, and never replaces the audio of another recording. Only one copy of Transcribey can use a data folder at a time, and a second one stops and says why. To run two at once, give each its own folder with `--data`.
 - [#78](https://github.com/chawinkn/transcribey/pull/78) [`74a8575`](https://github.com/chawinkn/transcribey/commit/74a8575ae1d2006bf79c0609803bd3759f50866b) Thanks [@chawinkn](https://github.com/chawinkn)! - The page shows its data sooner after you start the app, because the app no longer loads the speech engine first. On Windows, starting Transcribey on a port that another program uses now fails with a message, instead of sharing the port.
 
 ## 0.12.3

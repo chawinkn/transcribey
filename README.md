@@ -51,7 +51,7 @@ The app runs in its own window. It doesn't need Python, Docker, a browser tab, a
 2. Run the file. The installer isn't signed, so Windows SmartScreen can show **Windows protected your PC**, which means that Windows doesn't know the publisher. If you downloaded the file from the Releases page, click **More info**, and then click **Run anyway**.
 3. Open **Transcribey** from the Start menu.
 
-Your recordings, transcripts, and models are in `%LOCALAPPDATA%\Transcribey`. Uninstalling Transcribey keeps this folder. To delete your data too, delete the folder after you uninstall: paste `%LOCALAPPDATA%` into the File Explorer address bar, and then delete `Transcribey`.
+Your recordings, transcripts, models, and NVIDIA files are in `%LOCALAPPDATA%\Transcribey`. Uninstalling Transcribey keeps this folder. To delete your data too, delete the folder after you uninstall: paste `%LOCALAPPDATA%` into the File Explorer address bar, and then delete `Transcribey`.
 
 The setup file holds nothing from NVIDIA, so the app first uses the processor. If you have an NVIDIA graphics card, you can add the card's files:
 
