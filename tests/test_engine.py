@@ -240,6 +240,63 @@ class WhisperEngineTest(unittest.TestCase):
         self.assertNotIn("batch_size", plain[0])
         self.assertEqual((segs[0]["start"], segs[0]["words"][0]["end"]), (9.5, 10.0))
 
+    def _batched_engine(self, model, device, calls):
+        """An engine on model that records how it reads."""
+
+        def segment(start):
+            return type("S", (), {"start": start, "end": start + 1, "text": f"w{start}"})
+
+        class Model:
+            def transcribe(self, audio, **kw):
+                calls.append(("plain", kw))
+                return iter([segment(0.0)]), type("Info", (), {"language": "th"})
+
+        class Pipeline:
+            def __init__(self, model):
+                pass
+
+            def transcribe(self, audio, **kw):
+                calls.append(("batched", kw))
+                return iter([segment(0.0)]), type("Info", (), {"language": "th"})
+
+        class Engine(WhisperEngine):
+            load_audio = staticmethod(lambda path: [0.0] * 16000 * 100)
+
+            def _load(self, prefer_cpu):
+                self._model, self.device = Model(), device
+
+        library = types.ModuleType("faster_whisper")
+        library.BatchedInferencePipeline = Pipeline
+        patch = mock.patch.dict(sys.modules, {"faster_whisper": library})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return Engine(model, device == "cpu", lambda **kw: None)
+
+    def test_only_small_with_thai_reads_several_windows_at_once(self):
+        cached = MODEL_INFO["small"]["source"]["revision"]
+        for model, language, batched in (
+            ("/data/models/small", "th", True),
+            (f"/cache/snapshots/{cached}", "th", True),
+            ("small", "th", True),
+            ("/data/models/small", "en", False),
+            ("/data/models/small", "", False),
+            ("large-v3", "th", False),
+            ("someone/custom-model", "th", False),
+            ("someone/small", "th", False),
+        ):
+            for device in ("cpu", "cuda"):
+                with self.subTest(model=model, language=language, device=device):
+                    calls = []
+                    engine = self._batched_engine(model, device, calls)
+                    list(engine.transcribe("a.wav", language, "names")[1])
+                    reader, got = calls[0]
+                    self.assertEqual(reader, "batched" if batched else "plain")
+                    self.assertEqual({k: got[k] for k in DECODE}, DECODE)
+                    self.assertEqual(got["hotwords"], "names")
+                    expected = (4, 15, False) if batched else (None, None, None)
+                    keys = ("batch_size", "chunk_length", "without_timestamps")
+                    self.assertEqual(tuple(got.get(k) for k in keys), expected)
+
     def test_voice_lists_seconds_with_voice(self):
         vad = types.ModuleType("faster_whisper.vad")
         vad.VadOptions = lambda **kw: kw

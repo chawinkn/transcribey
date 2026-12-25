@@ -1,9 +1,11 @@
 # transcribey
 
-## 0.13.3
+## 0.13.2
 
 ### Patch Changes
 
+- Whisper Small with **Thai** selected transcribes faster. In our tests it took about half as long on a 4-core processor, and less than half as long on an NVIDIA graphics card. It also made fewer mistakes, and lines can break at different places. Other models and languages transcribe at the same speed ([#87](https://github.com/chawinkn/transcribey/pull/87)).
+- A line of Thai text no longer starts long before its speech after a long pause, with any speech model ([#87](https://github.com/chawinkn/transcribey/pull/87)).
 - A recording that can't be read no longer ends the run. The app transcribes the others, and at the end it names each file that it couldn't read and says why. A damaged or incomplete file doesn't show a graphics card error anymore ([#88](https://github.com/chawinkn/transcribey/pull/88)).
 - **Stop** works within a few seconds, also while the app loads a model or reads a long recording ([#88](https://github.com/chawinkn/transcribey/pull/88)).
 - A long recording needs much less memory ([#88](https://github.com/chawinkn/transcribey/pull/88)).

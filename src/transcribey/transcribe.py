@@ -67,8 +67,12 @@ DECODE = dict(
     no_repeat_ngram_size=10,
 )
 
-# LINE_MAX is the length of a Thai window, so that a full window is not cut again.
+# LINE_MAX is the length of a window, so that a full window is not cut again.
 LINE_GAP, LINE_MAX = 0.6, 15.0
+WINDOW = 15
+
+# Windows that Small decodes at once with Thai: about 1 GB on a graphics card.
+BATCH = 4
 
 # PONYTAIL: the part is cut out of the audio, not given as clip_timestamps, because
 # faster-whisper ignores vad_filter when clip_timestamps is set, and VAD is what keeps silence
@@ -275,7 +279,9 @@ def _split_segments(segments, turns):
             for a, b, start, end in _spans(words[lo:hi])
         ]
         if len(spans) < 2:
-            yield _line(seg["start"], seg["end"], text, conf, words, label)
+            # the span, because the segment can start with a piece timed before a pause
+            start, end = spans[0][2:4] if spans else (seg["start"], seg["end"])
+            yield _line(start, end, text, conf, words, label)
             continue
         for lo, hi, start, end, speaker in spans:
             part = "".join(w["text"] for w in words[lo:hi]).strip()
@@ -392,7 +398,9 @@ class WhisperEngine:
         import numpy as np
 
         chunks = [f.to_ndarray().reshape(-1) for f in audio_frames(path)]
-        return np.concatenate(chunks).astype(np.float32) / 32768.0
+        audio = np.concatenate(chunks).astype(np.float32)
+        audio /= 32768.0  # in place: a long recording is hundreds of MB
+        return audio
 
     def transcribe(self, audio_path, language, prompt, clip=None):
         """(duration in seconds of the whole audio, iterator of {start, end, text, conf, no_speech,
@@ -405,16 +413,21 @@ class WhisperEngine:
             audio = audio[int(lo * 16000) : int(min(total, clip[1] + CLIP_PAD) * 16000)]
         # Whisper writes at most 224 tokens per window, and 30 s of Thai can need more. The Thai
         # models write no time marks, so the plain reader can end a window inside a word; the
-        # batched one ends it at a pause where there is one. The vocabulary goes into hotwords
-        # only: with initial_prompt too, a window's prompt holds it twice.
+        # batched one ends it at a pause where there is one. Small with Thai selected uses it too,
+        # several windows at once, because that was much faster; it writes time marks, so its Lines
+        # still break at sentences. The vocabulary goes into hotwords only: with initial_prompt
+        # too, a window's prompt holds it twice.
         reader, reader_options = self._model, {}
         name = Path(self.model_name).name
         if name in models.THAI_MODELS:
             prompt = _leading_terms(prompt, models.MODEL_INFO[name]["vocabulary_max"])
+            reader_options = dict(batch_size=1, chunk_length=WINDOW)
+        elif (models.listed_name(self.model_name), language) == ("small", "th"):
+            reader_options = dict(batch_size=BATCH, chunk_length=WINDOW, without_timestamps=False)
+        if reader_options:
             from faster_whisper import BatchedInferencePipeline
 
             reader = BatchedInferencePipeline(self._model)
-            reader_options = dict(batch_size=1, chunk_length=15)
         segments, info = reader.transcribe(
             audio,
             language=language or None,

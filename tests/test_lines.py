@@ -176,6 +176,11 @@ class LinesFromSegmentsTest(unittest.TestCase):
             [("ดี", 0.0, 0.3), ("การ", 2.0, 2.2), ("มา", 4.0, 4.2)],
         )
 
+    def test_a_line_starts_at_its_speech_when_a_piece_is_timed_before_a_long_pause(self):
+        words = [w("โ", 0.0, 0.2), w("อเค", 22.0, 22.4)]
+        [line] = lines_from_segments([{**seg(0, "โอเค"), "end": 22.4, "words": words}])
+        self.assertEqual((line["start"], line["end"], line["text"]), (22.0, 22.4, "โอเค"))
+
     def test_english_after_thai_counts_as_a_word_start(self):
         words = [w("โหลด", 0.0, 0.4), w("ห", 0.4, 0.5), w("KM", 0.5, 0.6), w("IT", 1.4, 1.6)]
         self.assertEqual(

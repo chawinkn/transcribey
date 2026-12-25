@@ -266,13 +266,15 @@ transcribe, voice).
   only the whole terms at the start of the list that fit in its `vocabulary_max` characters
   (without a comma, the list is cut at that length), because a longer list garbles its text. With a
   `vocabulary_max` of 0, it gets no vocabulary. The run record keeps the full list.
+- Small with Thai selected is the exception: it goes through the pipeline with `batch_size=4`
+  (`BATCH`) and `without_timestamps=False`.
 - `add_nvidia_dll_dirs()` and `cuda_count()` are module functions.
 - Tests pass a fake `engine_cls` (duck typing; `transcribe(..., clip=None)` and `voice`).
 
 **`lines_from_segments(segments, turns=None)`** turns segments into Lines:
 - drops empty text and segments with no_speech > 0.8 and conf < -1.0;
 - splits at word pauses >= 0.6 s (`LINE_GAP`), snapping the cut to a word start or syllable edge,
-  cap 15 s (`LINE_MAX`, the length of a Thai window);
+  cap 15 s (`LINE_MAX`, the length of a window);
 - each Line carries `words` [{text, prob}]; split Lines get confidence from word probabilities;
 - `_join_fragments` then joins a Line cut inside a Thai word (the next starts with a vowel or mark
   that cannot start a word, or this one ends with a vowel that needs a consonant after it) and a
