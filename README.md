@@ -240,6 +240,8 @@ Static files in `static/` reload on browser refresh. Python changes require rest
 
 Self-hosted fonts under SIL Open Font License 1.1: [Inter](https://rsms.me/inter/), [Noto Sans Thai](https://fonts.google.com/noto/specimen/Noto+Sans+Thai), and [JetBrains Mono](https://www.jetbrains.com/lp/mono/). See `src/transcribey/static/FONTS-LICENSE.txt`.
 
+The Windows app uses [FFmpeg](https://ffmpeg.org), under the [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html). Each release attaches the FFmpeg and [PyAV](https://github.com/PyAV-Org/PyAV) source that the app was built from.
+
 Speaker splitting downloads these at install time:
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), under the [Apache License 2.0](https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE).
