@@ -30,15 +30,11 @@ a = Analysis(
 
 def unused(name):
     """CTranslate2 loads cuDNN only for a graphics card, which the app does not use. The others
-    are pywebview's files for Android and for Windows on other processors."""
+    are for Android and for a 32-bit process. pywebview's WebView2Loader.dll files for other
+    processors stay: it does not start without their folders."""
     path = Path(name).as_posix().lower()
     return path.rpartition("/")[2].startswith("cudnn") or path.endswith(
-        (
-            "pywebview-android.jar",
-            "win-arm64/native/webview2loader.dll",
-            "win-x86/native/webview2loader.dll",
-            "clr_loader/ffi/dlls/x86/clrloader.dll",
-        )
+        ("pywebview-android.jar", "clr_loader/ffi/dlls/x86/clrloader.dll")
     )
 
 

@@ -76,8 +76,8 @@ jobs:
           $all = Get-ChildItem dist/Transcribey -Recurse -File | Measure-Object Length -Sum
           "Unpacked: {0:N1} MB" -f ($all.Sum / 1MB)
           python packaging/report_size.py dist/Transcribey
-          if ($setup.Length -gt 80MB) {
-            "::error::The setup file is over 80 MB. Exclude what the app does not use in packaging/transcribey.spec."
+          if ($setup.Length -gt 45MB) {
+            "::error::The setup file is over 45 MB. Exclude what the app does not use in packaging/transcribey.spec."
             exit 1
           }
       - name: Install WebView2 if it is missing
